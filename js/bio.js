@@ -33,11 +33,12 @@ const Bio = (() => {
   const BACK = {};
   Object.entries(CODE).forEach(([c, a]) => { (BACK[a] = BACK[a] || []).push(c); });
   const PREFERRED = { A: 'GCC', R: 'CGC', N: 'AAC', D: 'GAC', C: 'TGC', Q: 'CAG', E: 'GAG', G: 'GGC', H: 'CAC', I: 'ATC', L: 'CTG', K: 'AAG', M: 'ATG', F: 'TTC', P: 'CCG', S: 'AGC', T: 'ACC', W: 'TGG', Y: 'TAC', V: 'GTG', '*': 'TAA' };
-  function codonAA(c) { c = c.toUpperCase().replace(/U/g, 'T'); return CODE[c] || (c.includes('-') ? '-' : 'X'); }
-  function translate(seq, frame = 0, toStop = false) {
+  function codonAA(c, codeId) { c = c.toUpperCase().replace(/U/g, 'T'); return (codeId ? codeMap(codeId) : CODE)[c] || (c.includes('-') ? '-' : 'X'); }
+  function translate(seq, frame = 0, toStop = false, codeId) {
     seq = ungap(seq).toUpperCase().replace(/U/g, 'T');
+    const map = codeId ? codeMap(codeId) : CODE;
     let o = '';
-    for (let i = frame; i + 3 <= seq.length; i += 3) { const a = CODE[seq.substr(i, 3)] || 'X'; if (toStop && a === '*') break; o += a; }
+    for (let i = frame; i + 3 <= seq.length; i += 3) { const a = map[seq.substr(i, 3)] || 'X'; if (toStop && a === '*') break; o += a; }
     return o;
   }
   function backTranslate(p) { let o = ''; for (const a of p.toUpperCase()) o += PREFERRED[a] || 'NNN'; return o; }
@@ -486,14 +487,14 @@ const Bio = (() => {
   }
 
   // ---------- ORFs, motifs, primers ----------
-  function findORFs(seq, circular, minAA = 100, requireATG = true) {
-    const s = ungap(seq).toUpperCase().replace(/U/g, 'T'), L = s.length, out = [];
+  function findORFs(seq, circular, minAA = 100, requireATG = true, codeId) {
+    const s = ungap(seq).toUpperCase().replace(/U/g, 'T'), L = s.length, out = [], MAP = codeId ? codeMap(codeId) : CODE;
     for (const strand of [1, -1]) {
       const t = strand === 1 ? s : revcomp(s);
       for (let f = 0; f < 3; f++) {
         let start = -1;
         for (let i = f; i + 3 <= L; i += 3) {
-          const cod = t.substr(i, 3), aa = CODE[cod];
+          const cod = t.substr(i, 3), aa = MAP[cod];
           if (start < 0 && (!requireATG || cod === 'ATG') && aa !== '*') start = i;
           if (aa === '*' && start >= 0) {
             const len = (i - start) / 3;
@@ -577,6 +578,274 @@ const Bio = (() => {
   // ---------- seeded random ----------
   function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, findORFs, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- NCBI translation tables ----------
+  // Each string lists the 64 amino acids in TCAG × TCAG × TCAG order, the same order the
+  // codon map above is built in, so a table swap is a straight character lookup.
+  const CODE_TABLES = {
+    1: ['Standard', 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    2: ['Vertebrate mitochondrial', 'FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSS**VVVVAAAADDEEGGGG'],
+    3: ['Yeast mitochondrial', 'FFLLSSSSYY**CCWWTTTTPPPPHHQQRRRRIIMMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    4: ['Mould / protozoan mitochondrial', 'FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    5: ['Invertebrate mitochondrial', 'FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSSSSVVVVAAAADDEEGGGG'],
+    6: ['Ciliate nuclear', 'FFLLSSSSYYQQCC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    9: ['Echinoderm / flatworm mitochondrial', 'FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNNKSSSSVVVVAAAADDEEGGGG'],
+    10: ['Euplotid nuclear', 'FFLLSSSSYY**CCCWLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    11: ['Bacterial / archaeal / plastid', 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    12: ['Alternative yeast nuclear', 'FFLLSSSSYY**CC*WLLLSPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'],
+    13: ['Ascidian mitochondrial', 'FFLLSSSSYY**CCWWLLLLPPPPHHQQRRRRIIMMTTTTNNKKSSGGVVVVAAAADDEEGGGG'],
+    14: ['Alternative flatworm mitochondrial', 'FFLLSSSSYYY*CCWWLLLLPPPPHHQQRRRRIIIMTTTTNNNKSSSSVVVVAAAADDEEGGGG'],
+  };
+  const codeCache = { 1: CODE };
+  function codeMap(id) {
+    id = +id || 1;
+    if (codeCache[id]) return codeCache[id];
+    const t = CODE_TABLES[id]; if (!t) return CODE;
+    const m = {}; for (let i = 0; i < 64; i++) m[B[i >> 4] + B[(i >> 2) & 3] + B[i & 3]] = t[1][i];
+    return (codeCache[id] = m);
+  }
+  const codeName = id => (CODE_TABLES[+id || 1] || CODE_TABLES[1])[0];
+  const codeList = () => Object.keys(CODE_TABLES).map(k => [+k, `${k}. ${CODE_TABLES[k][0]}`]);
+
+  // ---------- ABIF (.ab1) chromatograms ----------
+  // Applied Biosystems' container format: a 28-byte directory entry at offset 6 points at an
+  // array of further entries, each naming a tag. Payloads of four bytes or fewer sit inside
+  // the entry itself rather than at the offset it carries.
+  function parseAB1(buffer) {
+    const dv = new DataView(buffer);
+    const tag = o => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+    if (buffer.byteLength < 34 || tag(0) !== 'ABIF') throw new Error('This is not an ABIF (.ab1) chromatogram.');
+    const entry = o => ({ pos: o, name: tag(o), num: dv.getInt32(o + 4), type: dv.getInt16(o + 8), size: dv.getInt16(o + 10), count: dv.getInt32(o + 12), bytes: dv.getInt32(o + 16), offset: dv.getInt32(o + 20) });
+    const root = entry(6), dir = new Map();
+    for (let i = 0; i < root.count; i++) { const o = root.offset + i * 28; if (o + 28 > buffer.byteLength) break; const e = entry(o); dir.set(e.name + e.num, e); }
+    const at = e => (e.bytes <= 4 ? e.pos + 20 : e.offset);
+    const nums = e => {
+      const o = at(e), out = new Array(e.count);
+      for (let i = 0; i < e.count; i++) {
+        if (e.type === 1) out[i] = dv.getUint8(o + i);
+        else if (e.type === 2) out[i] = dv.getInt8(o + i);
+        else if (e.type === 3) out[i] = dv.getUint16(o + i * 2);
+        else if (e.type === 4) out[i] = dv.getInt16(o + i * 2);
+        else if (e.type === 5) out[i] = dv.getInt32(o + i * 4);
+        else if (e.type === 7) out[i] = dv.getFloat32(o + i * 4);
+        else if (e.type === 8) out[i] = dv.getFloat64(o + i * 8);
+        else out[i] = dv.getUint8(o + i);
+      }
+      return out;
+    };
+    const str = e => {
+      if (!e) return '';
+      const o = at(e); let s = '', n = e.bytes, from = 0;
+      if (e.type === 18) { n = dv.getUint8(o) + 1; from = 1; }        // Pascal string
+      else if (e.type === 19) n = Math.max(0, e.bytes - 1);           // C string
+      for (let i = from; i < n; i++) s += String.fromCharCode(dv.getUint8(o + i));
+      return s;
+    };
+    const pick = (...keys) => { for (const k of keys) if (dir.has(k)) return dir.get(k); return null; };
+    const order = (str(pick('FWO_1')) || 'GATC').toUpperCase().replace(/[^ACGT]/g, '') || 'GATC';
+    const seq = str(pick('PBAS2', 'PBAS1')).replace(/[^A-Za-z]/g, '').toUpperCase();
+    if (!seq) throw new Error('The chromatogram carries no base calls.');
+    const peaks = (pick('PLOC2', 'PLOC1') ? nums(pick('PLOC2', 'PLOC1')) : []).map(Math.round);
+    const quality = pick('PCON2', 'PCON1') ? nums(pick('PCON2', 'PCON1')).map(v => (v < 0 ? v + 256 : v)) : [];
+    const traces = {};
+    let any = false;
+    for (const first of [9, 1]) {
+      for (let i = 0; i < 4; i++) { const e = dir.get('DATA' + (first + i)); if (e && e.count > 1) { traces[order[i]] = nums(e); any = true; } }
+      if (any) break;
+    }
+    if (!any) throw new Error('The chromatogram carries no trace data.');
+    const name = (str(pick('SMPL1')) || '').trim();
+    return { name, seq, quality, peaks, traces, order, molType: 'DNA', instrument: (str(pick('MODL1')) || '').trim(), runDate: (str(pick('RUND1')) || '').trim() };
+  }
+  const phredToSanger = q => q.map(v => String.fromCharCode(Math.min(93, Math.max(0, v)) + 33)).join('');
+
+  // ---------- read trimming ----------
+  // Mott-style sliding window: walk in from each end until the mean quality of `win` bases
+  // clears the threshold, which trims the noisy run-in and the decaying tail of a Sanger read.
+  function trimByQuality(quality, threshold = 20, win = 10) {
+    const n = quality.length; if (!n) return { start: 0, end: 0 };
+    const mean = i => { let s = 0, c = 0; for (let k = i; k < Math.min(n, i + win); k++) { s += quality[k]; c++; } return c ? s / c : 0; };
+    let start = 0; while (start < n && mean(start) < threshold) start++;
+    let end = n; while (end > start && mean(Math.max(start, end - win)) < threshold) end--;
+    return { start, end: Math.max(start, end) };
+  }
+
+  // ---------- dot plot ----------
+  // Rasterised straight into the pixel grid the view will draw, so a megabase comparison
+  // costs one pass over the query rather than a full n × m matrix.
+  function dotPlotGrid(a, b, word, cols, rows, bothStrands) {
+    a = ungap(a).toUpperCase(); b = ungap(b).toUpperCase();
+    const grid = new Uint8Array(cols * rows);
+    if (a.length < word || b.length < word) return grid;
+    const idx = kmerIndex(b, word);
+    const sx = (cols - 1) / Math.max(1, a.length - 1), sy = (rows - 1) / Math.max(1, b.length - 1);
+    const mark = (i, j, bit) => { const x = Math.round(i * sx), y = Math.round(j * sy); if (x >= 0 && x < cols && y >= 0 && y < rows) grid[y * cols + x] |= bit; };
+    for (let i = 0; i + word <= a.length; i++) { const l = idx.get(a.substr(i, word)); if (l) for (const j of l) mark(i, j, 1); }
+    if (bothStrands) {
+      const ar = revcomp(a), n = a.length;
+      for (let i = 0; i + word <= ar.length; i++) { const l = idx.get(ar.substr(i, word)); if (l) for (const j of l) mark(n - word - i, j, 2); }
+    }
+    return grid;
+  }
+
+  // ---------- protein properties ----------
+  const KD = { A: 1.8, R: -4.5, N: -3.5, D: -3.5, C: 2.5, Q: -3.5, E: -3.5, G: -0.4, H: -3.2, I: 4.5, L: 3.8, K: -3.9, M: 1.9, F: 2.8, P: -1.6, S: -0.8, T: -0.7, W: -0.9, Y: -1.3, V: 4.2 };
+  const PKA = { cTerm: 3.55, nTerm: 7.5, C: 9.0, D: 4.05, E: 4.45, H: 5.98, K: 10.0, R: 12.0, Y: 10.0 };
+  function netCharge(counts, pH) {
+    const pos = (pk, n) => n / (1 + Math.pow(10, pH - pk));
+    const neg = (pk, n) => -n / (1 + Math.pow(10, pk - pH));
+    return pos(PKA.nTerm, 1) + pos(PKA.K, counts.K || 0) + pos(PKA.R, counts.R || 0) + pos(PKA.H, counts.H || 0)
+      + neg(PKA.cTerm, 1) + neg(PKA.D, counts.D || 0) + neg(PKA.E, counts.E || 0) + neg(PKA.C, counts.C || 0) + neg(PKA.Y, counts.Y || 0);
+  }
+  function proteinProps(seq) {
+    const s = ungap(seq).toUpperCase().replace(/\*/g, '');
+    const counts = {}; for (const c of s) counts[c] = (counts[c] || 0) + 1;
+    const n = s.length || 1;
+    let lo = 0, hi = 14, pI = 7;
+    for (let i = 0; i < 60; i++) { pI = (lo + hi) / 2; if (netCharge(counts, pI) > 0) lo = pI; else hi = pI; }
+    const W = counts.W || 0, Y = counts.Y || 0, C = counts.C || 0;
+    let gravy = 0, known = 0;
+    for (const c of s) if (KD[c] != null) { gravy += KD[c]; known++; }
+    const molePct = r => ((counts[r] || 0) / n) * 100;
+    return {
+      length: s.length,
+      weight: molWeight(s, 'Protein'),
+      pI,
+      counts,
+      gravy: known ? gravy / known : 0,
+      aromaticity: ((counts.F || 0) + W + Y) / n,
+      aliphatic: molePct('A') + 2.9 * molePct('V') + 3.9 * (molePct('I') + molePct('L')),
+      extinctionReduced: W * 5500 + Y * 1490,
+      extinctionCystine: W * 5500 + Y * 1490 + Math.floor(C / 2) * 125,
+      chargeAt7: netCharge(counts, 7),
+      charged: ((counts.D || 0) + (counts.E || 0) + (counts.K || 0) + (counts.R || 0) + (counts.H || 0)) / n,
+    };
+  }
+  function hydropathy(seq, win = 9) {
+    const s = ungap(seq).toUpperCase(), half = Math.floor(win / 2), out = new Float32Array(s.length);
+    for (let i = 0; i < s.length; i++) {
+      let sum = 0, c = 0;
+      for (let k = Math.max(0, i - half); k <= Math.min(s.length - 1, i + half); k++) { const v = KD[s[k]]; if (v != null) { sum += v; c++; } }
+      out[i] = c ? sum / c : 0;
+    }
+    return out;
+  }
+  function chargeCurve(seq, steps = 140) {
+    const counts = {}; for (const c of ungap(seq).toUpperCase()) counts[c] = (counts[c] || 0) + 1;
+    const out = [];
+    for (let i = 0; i <= steps; i++) { const pH = (i / steps) * 14; out.push([pH, netCharge(counts, pH)]); }
+    return out;
+  }
+
+  // ---------- codon usage ----------
+  function codonUsage(seq, frame = 0, codeId = 1) {
+    const s = ungap(seq).toUpperCase().replace(/U/g, 'T'), map = codeMap(codeId), counts = {}, byAA = {};
+    let total = 0;
+    for (let i = frame; i + 3 <= s.length; i += 3) {
+      const c = s.substr(i, 3); if (!map[c]) continue;
+      counts[c] = (counts[c] || 0) + 1; total++;
+      (byAA[map[c]] = byAA[map[c]] || []).push(c);
+    }
+    const syn = {}; for (const c in map) (syn[map[c]] = syn[map[c]] || []).push(c);
+    const rows = [];
+    for (const c in map) {
+      const aa = map[c], group = syn[aa];
+      let groupTotal = 0; for (const g of group) groupTotal += counts[g] || 0;
+      const count = counts[c] || 0;
+      rows.push({ codon: c, aa, count, fraction: groupTotal ? count / groupTotal : 0, per1000: total ? (count / total) * 1000 : 0, rscu: groupTotal ? (count * group.length) / groupTotal : 0 });
+    }
+    rows.sort((x, y) => (x.aa === y.aa ? x.codon.localeCompare(y.codon) : x.aa.localeCompare(y.aa)));
+    return { rows, total };
+  }
+
+  // ---------- PCR and assembly ----------
+  function bindSites(template, primer, circular, maxMismatch, anchor = 5) {
+    const t = circular ? template + template.slice(0, primer.length) : template;
+    const L = template.length, out = [];
+    for (const [p, strand] of [[primer, 1], [revcomp(primer), -1]]) {
+      for (let i = 0; i + p.length <= t.length; i++) {
+        let mm = 0, bad = false;
+        for (let k = p.length - 1; k >= 0; k--) {
+          if (t[i + k] !== p[k]) { mm++; if (mm > maxMismatch || (strand > 0 ? k >= p.length - anchor : k < anchor)) { bad = true; break; } }
+        }
+        if (!bad && i < L) out.push({ start: i, end: i + p.length, strand, mismatches: mm });
+      }
+    }
+    return out;
+  }
+  function simulatePCR(template, fwd, rev, opt = {}) {
+    const t = ungap(template).toUpperCase(), f = ungap(fwd).toUpperCase(), r = ungap(rev).toUpperCase();
+    const circular = !!opt.circular, maxLen = opt.maxLength || 20000, mm = opt.mismatches ?? 0;
+    const fs = bindSites(t, f, circular, mm).filter(s => s.strand > 0);
+    const rs = bindSites(t, r, circular, mm).filter(s => s.strand < 0);
+    const products = [];
+    for (const a of fs) for (const b of rs) {
+      let len = b.end - a.start;
+      if (len <= 0 && circular) len += t.length;
+      if (len <= 0 || len > maxLen) continue;
+      const seq = len <= t.length - a.start ? t.slice(a.start, a.start + len) : t.slice(a.start) + t.slice(0, len - (t.length - a.start));
+      products.push({ start: a.start, end: (a.start + len) % t.length || t.length, length: len, seq: f + seq.slice(f.length, len - r.length) + revcomp(r), fwdSite: a, revSite: b, tm: Math.min(tm(f), tm(r)) });
+    }
+    products.sort((x, y) => x.length - y.length);
+    return { products, forwardSites: fs.length, reverseSites: rs.length };
+  }
+  function assembleFragments(frags, opt = {}) {
+    const min = opt.minOverlap || 20, circular = !!opt.circular;
+    const pool = frags.map(f => ({ name: f.name, seq: ungap(f.seq).toUpperCase() }));
+    if (!pool.length) throw new Error('Select at least two fragments.');
+    const overlap = (a, b) => { const max = Math.min(a.length, b.length, opt.maxOverlap || 120); for (let n = max; n >= min; n--) if (a.slice(-n) === b.slice(0, n)) return n; return 0; };
+    const used = new Set([0]);
+    let seq = pool[0].seq;
+    const order = [{ name: pool[0].name, start: 0, end: seq.length }];
+    let grew = true;
+    while (grew && used.size < pool.length) {
+      grew = false;
+      for (let i = 0; i < pool.length; i++) {
+        if (used.has(i)) continue;
+        for (const cand of [pool[i].seq, revcomp(pool[i].seq)]) {
+          const n = overlap(seq, cand);
+          if (n) { const from = seq.length - n; seq += cand.slice(n); order.push({ name: pool[i].name, start: from, end: seq.length }); used.add(i); grew = true; break; }
+        }
+        if (grew) break;
+      }
+    }
+    const missing = pool.filter((_, i) => !used.has(i)).map(p => p.name);
+    let closed = 0;
+    if (circular) { closed = overlap(seq, seq); if (closed) seq = seq.slice(0, seq.length - closed); }
+    return { seq, order, missing, circular: circular && closed > 0, closingOverlap: closed };
+  }
+
+  // ---------- sequence logo ----------
+  // Schneider information content, with the small-sample correction that keeps shallow
+  // alignments from reading as more conserved than they are.
+  function columnLogo(rows, ncols, protein) {
+    const alphabet = protein ? 20 : 4, maxBits = Math.log2(alphabet);
+    const { cnt } = columnCounts(rows, ncols);
+    const out = [];
+    for (let c = 0; c < ncols; c++) {
+      const o = cnt[c]; let n = 0;
+      for (const k in o) if (k !== '-' && k !== ' ' && k !== 'N') n += o[k];
+      if (!n) { out.push({ bits: 0, stack: [] }); continue; }
+      let H = 0;
+      for (const k in o) { if (k === '-' || k === ' ' || k === 'N') continue; const p = o[k] / n; if (p > 0) H -= p * Math.log2(p); }
+      const correction = (alphabet - 1) / (2 * Math.LN2 * n);
+      const bits = Math.max(0, maxBits - (H + correction));
+      const stack = [];
+      for (const k in o) { if (k === '-' || k === ' ' || k === 'N') continue; stack.push({ res: k, h: (o[k] / n) * bits, freq: o[k] / n }); }
+      stack.sort((a, b) => a.h - b.h);
+      out.push({ bits, stack, depth: n });
+    }
+    return { columns: out, maxBits };
+  }
+
+  // ---------- composition ----------
+  function composition(seq, protein) {
+    const s = ungap(seq).toUpperCase(), counts = {};
+    for (const c of s) counts[c] = (counts[c] || 0) + 1;
+    const rows = Object.entries(counts).map(([res, n]) => ({ res, n, pct: n / (s.length || 1) }));
+    rows.sort((a, b) => b.n - a.n);
+    return { rows, length: s.length, protein: !!protein };
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, findORFs, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;

@@ -12,10 +12,12 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 | Area | Features |
 |---|---|
 | Workspace | Folder tree with counts/unread, drag-and-drop moving, document table (sortable, resizable columns, filter), undo/redo, back/forward, deleted-items bin, backups |
-| Import / export | FASTA, GenBank (with features), FASTQ, Newick, plain text, paste from clipboard, drag files onto the window; export FASTA, GenBank, Newick, CSV, PNG of the view |
-| Viewers | Sequence view (zoom, wrap, complement, 3-frame translation, GC graph, annotation lanes, inline editing), circular plasmid map with unique cutters, contig view with coverage and disagreement highlighting, alignment view with identity graph, annotations table, restriction-site table, text view, info/notes, lengths graph, distance matrix, tree view, virtual gel |
+| Import / export | FASTA, GenBank (with features), FASTQ, **ABIF `.ab1` chromatograms**, Newick, plain text, paste from clipboard, drag files onto the window; export FASTA, GenBank, FASTQ, Newick, CSV, PNG of the view |
+| Viewers | Sequence view (zoom, wrap, complement, 3-frame translation, GC graph, annotation lanes, inline editing), **chromatogram view** for `.ab1` traces with quality bars and trim shading, circular plasmid map with unique cutters, contig view with coverage and disagreement highlighting, alignment view with identity graph, **sequence logo**, **dot plot**, annotations table, restriction-site table, composition and codon usage, protein properties, text view, info/notes, lengths graph, distance matrix, tree view, virtual gel |
 | Align / assemble | Map to reference (k-mer seeding + banded semi-global Gotoh alignment), de novo assembly (greedy overlap), center-star multiple alignment, pairwise alignment, consensus, mask alignment |
-| Analysis | Neighbor-joining / UPGMA trees (JC69 or p-distance), primer design + nearest-neighbour Tm, restriction digest + virtual gel, ORF finder, IUPAC motif search, local similarity search, annotation transfer, translate / back-translate / reverse complement / extract / concatenate |
+| Analysis | Neighbor-joining / UPGMA trees (JC69 or p-distance), primer design + nearest-neighbour Tm, **PCR simulation**, **overlap-directed fragment assembly** (Gibson / In-Fusion style), restriction digest + virtual gel, ORF finder, IUPAC motif search, local similarity search, annotation transfer, **quality trimming**, translate / back-translate / reverse complement / extract / concatenate |
+| Protein | Isoelectric point, molecular weight, extinction coefficient at 280 nm, GRAVY, aliphatic index, aromaticity, Kyte–Doolittle hydropathy profile, net charge against pH, residue composition |
+| Genetic codes | Twelve NCBI translation tables (standard, bacterial, several mitochondrial and nuclear variants), stored per document and used by translation, ORF finding and codon usage |
 | Appearance | Light, dark, or follow-system theme (button in the top-right, **View → Theme**, or Ctrl+Shift+L) |
 
 ## Files
@@ -33,5 +35,6 @@ No build step and no dependencies: the only external resource is the web font, a
 ## Limits
 
 - Alignments are center-star (not iterative refinement); multiple alignment is capped at 9,000 residues per sequence.
-- Chromatogram files (.ab1/.scf) are not read yet; export FASTA/FASTQ from the sequencer software.
-- Only the standard genetic code is implemented.
+- SCF traces are not read; `.ab1` is.
+- The instability index is not computed — it needs a dipeptide table that is not bundled.
+- Similarity search is a local k-mer-seeded Smith–Waterman over the documents in this browser, not a remote database search.

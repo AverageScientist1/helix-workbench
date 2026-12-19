@@ -15,7 +15,7 @@ const App = (() => {
     history: [], hpos: -1, findQuery: '', clipboardDocs: null,
   };
   const cmds = {};
-  let viewer = null, mapView = null, currentTab = null, viewKey = '';
+  let viewer = null, mapView = null, auxView = null, currentTab = null, viewKey = '';
   const savePrefs = () => { ls.set('helix-view', { ...S.view, editing: false }); ls.set('helix-align', S.align); ls.set('helix-tabs', S.tabs); ls.set('helix-sort', S.sort); ls.set('helix-widths', S.widths); ls.set('helix-layout', S.layout); };
 
   // ================= feedback =================
@@ -131,9 +131,9 @@ const App = (() => {
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
     Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
-      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }] }, '-', { cmd: 'simSearch' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
+      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
-    Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, '-', { cmd: 'setReadDir' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
+    Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, { cmd: 'setCode' }, '-', { cmd: 'setReadDir' }, { cmd: 'trimQuality' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
     'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
     Help: [{ cmd: 'shortcuts' }, { cmd: 'guide' }, '-', { cmd: 'about' }],
   });
@@ -151,7 +151,7 @@ const App = (() => {
   // ================= toolbar =================
   function buildToolbar() {
     const T = [['back', 'i-back', 'Back'], ['forward', 'i-fwd', 'Forward'], '|', ['importFile', 'i-import', 'Import'], ['simSearch', 'i-search', 'Search DB'], ['@workflows', 'i-flow', 'Workflows'], '|',
-      ['@align', 'i-align', 'Align/Assemble'], ['tree', 'i-tree', 'Tree'], ['@primers', 'i-primer', 'Primers'], ['@cloning', 'i-clone', 'Cloning'], '|', ['backup', 'i-backup', 'Back Up'], ['shortcuts', 'i-help', 'Help']];
+      ['@align', 'i-align', 'Align/Assemble'], ['tree', 'i-tree', 'Tree'], ['@primers', 'i-primer', 'Primers'], ['@cloning', 'i-clone', 'Cloning'], ['dotPlot', 'i-dotplot', 'Dot Plot'], '|', ['backup', 'i-backup', 'Back Up'], ['shortcuts', 'i-help', 'Help']];
     const tb = $('#toolbar'); tb.innerHTML = '';
     for (const t of T) {
       if (t === '|') { tb.insertAdjacentHTML('beforeend', '<div class="tb-sep"></div>'); continue; }
@@ -167,7 +167,7 @@ const App = (() => {
     '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
     '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }],
     '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
-    '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }],
+    '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }],
   };
   function refreshToolbar() { $$('#toolbar [data-cmd]').forEach(b => { const c = cmds[b.dataset.cmd]; if (c) b.disabled = c.enabled ? !c.enabled() : false; }); }
 
@@ -291,11 +291,11 @@ const App = (() => {
     { k: 'identical', l: '% Identical Sites', w: 112, num: true, v: d => Store.stats(d).identical ?? -1, r: d => pct(Store.stats(d).identical) },
     { k: 'max', l: 'Max Seq Length', w: 98, num: true, v: d => Store.stats(d).max ?? -1, r: d => (Store.stats(d).max == null ? '–' : fmt(Store.stats(d).max)) },
     { k: 'min', l: 'Min Seq Length', w: 98, num: true, v: d => Store.stats(d).min ?? -1, r: d => (Store.stats(d).min == null ? '–' : fmt(Store.stats(d).min)) },
-    { k: 'code', l: 'Genetic Code', w: 90, v: () => 0, r: d => (d.molType === 'Protein' || d.type === 'tree' || d.type === 'gel' ? '–' : 'Standard') },
+    { k: 'code', l: 'Genetic Code', w: 150, v: d => d.geneticCode || 1, r: d => (d.molType === 'Protein' || d.type === 'tree' || d.type === 'gel' || d.type === 'dotplot' ? '–' : Bio.codeName(d.geneticCode)) },
     { k: 'kind', l: 'Document Type', w: 110, v: d => kindName(d), r: d => esc(kindName(d)) },
   ];
-  function kindName(d) { return d.type === 'sequence' ? (d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type; }
-  function docIcon(d) { if (d.type === 'sequence') return d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search' }[d.type] || 'd-linear'; }
+  function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type; }
+  function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot' }[d.type] || 'd-linear'; }
   function tableDocs() {
     let docs = Store.docsIn(S.folderId);
     if (S.filter) docs = docs.filter(d => (d.name + ' ' + (d.description || '') + ' ' + (d.organism || '')).toLowerCase().includes(S.filter));
@@ -362,8 +362,13 @@ const App = (() => {
   // ================= viewer =================
   function tabsFor(d) {
     if (!d) return [];
-    if (d.type === 'sequence') return d.molType === 'Protein' ? ['Sequence View', 'Annotations', 'Text View', 'Info'] : [...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Text View', 'Info'];
-    if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', 'Annotations', 'Lengths Graph', 'Distances', 'Text View', 'Info'];
+    if (d.type === 'sequence') {
+      const trace = d.trace ? ['Chromatogram'] : [];
+      if (d.molType === 'Protein') return [...trace, 'Sequence View', 'Annotations', 'Properties', 'Composition', 'Text View', 'Info'];
+      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Composition', 'Text View', 'Info'];
+    }
+    if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
+    if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', 'Annotations', 'Sequence Logo', 'Lengths Graph', 'Distances', 'Text View', 'Info'];
     if (d.type === 'list') return ['Sequence View', 'Lengths Graph', 'Text View', 'Info'];
     if (d.type === 'tree') return ['Tree View', 'Text View', 'Info'];
     if (d.type === 'gel') return ['Virtual Gel', 'Info'];
@@ -382,7 +387,7 @@ const App = (() => {
     if (keep && key === viewKey && viewer && (tab === 'Sequence View' || tab === 'Contig View' || tab === 'Alignment View')) { viewer.setDoc(d, true); renderViewToolbar(d, tab); renderOptions(d, tab); return; }
     if (keep && key === viewKey && mapView && tab === 'Map') { mapView.setDoc(d); return; }
     viewKey = key; currentTab = tab;
-    viewer?.destroy(); viewer = null; mapView?.destroy(); mapView = null;
+    viewer?.destroy(); viewer = null; mapView?.destroy(); mapView = null; auxView?.destroy(); auxView = null;
     const main = $('#viewMain'); main.innerHTML = '';
     renderViewToolbar(d, tab); renderOptions(d, tab);
     if (!docs.length) {
@@ -404,6 +409,18 @@ const App = (() => {
       viewer.setDoc(d);
       viewer.sc.addEventListener('keydown', viewerKey);
       renderViewToolbar(d, tab); renderOptions(d, tab);
+    } else if (tab === 'Chromatogram') {
+      auxView = new Views.TraceView(main, {
+        onZoom: p => { const z = $('#zoomPct'); if (z) z.textContent = p + '%'; },
+        onHover: i => { $('#hoverInfo').textContent = `Base ${fmt(i + 1)} · ${d.trace.seq[i]}${d.trace.quality[i] != null ? ' · Phred ' + d.trace.quality[i] : ''}`; },
+        onPick: i => { S.traceBase = i; status(`${d.name} — base ${fmt(i + 1)} of ${fmt(d.trace.seq.length)}: ${d.trace.seq[i]}${d.trace.quality[i] != null ? ', Phred ' + d.trace.quality[i] : ''}`); },
+      });
+      auxView.setData({ ...d.trace, trim: d.traceTrim });
+      renderViewToolbar(d, tab);
+    } else if (tab === 'Dot Plot') {
+      auxView = new Views.DotPlotView(main, {});
+      auxView.setData(d.a, d.b, d.params || {});
+      renderViewToolbar(d, tab);
     } else if (tab === 'Map') {
       mapView = new Views.MapView(main, { onAnnotationSelect: a => { S.tabs[typeKey(d)] = 'Sequence View'; renderViewer(); setTimeout(() => { const r = viewer?.m.rows[0]; if (r) { viewer.selAnn = { a, row: r }; viewer.selectRange(0, a.start, a.end); } }, 30); } });
       mapView.setDoc(d);
@@ -479,7 +496,24 @@ const App = (() => {
   }
   function renderViewToolbar(d, tab) {
     const vt = $('#viewToolbar'); vt.innerHTML = '';
-    if (!d || !['Sequence View', 'Contig View', 'Alignment View'].includes(tab)) return;
+    if (!d) return;
+    if (tab === 'Chromatogram') {
+      const t = d.traceTrim;
+      vt.innerHTML = `<button class="vt-btn" type="button" data-cmd="trimQuality">Trim by Quality…</button>`
+        + `<button class="vt-btn${t ? ' on' : ''}" type="button" data-aux="clearTrim" ${t ? '' : 'disabled'}>${t ? `Trimmed ${fmt(t.start + 1)}–${fmt(t.end)}` : 'Not trimmed'}</button>`
+        + `<span class="vt-sep"></span><button class="vt-btn" type="button" data-cmd="revcomp">R.C.</button><button class="vt-btn" type="button" data-aux="fastq">Export FASTQ…</button>`
+        + `<span class="vt-right"><label class="op-row" style="gap:6px"><span class="note">Gain</span><input type="range" data-aux="gain" min="0.4" max="4" step="0.2" value="1" style="width:84px" aria-label="Trace gain"></label>`
+        + `<button class="vt-btn" type="button" data-aux="zo" title="Zoom out">−</button><span class="zoom-pct" id="zoomPct">100%</span><button class="vt-btn" type="button" data-aux="zi" title="Zoom in">+</button></span>`;
+      return;
+    }
+    if (tab === 'Dot Plot') {
+      const o = d.params || {};
+      vt.innerHTML = `<label class="op-row" style="gap:6px"><span class="note">Word size</span><select data-aux="word">${[6, 8, 10, 12, 16, 20, 25].map(w => `<option value="${w}" ${(o.word || 10) === w ? 'selected' : ''}>${w}</option>`).join('')}</select></label>`
+        + `<label class="op-row" style="gap:6px;margin-left:10px"><input type="checkbox" data-aux="both" ${o.bothStrands !== false ? 'checked' : ''}><span class="note">Both strands</span></label>`
+        + `<span class="vt-right"><span class="legend"><span><i style="background:var(--accent)"></i>forward</span><span><i style="background:var(--rev)"></i>reverse</span></span></span>`;
+      return;
+    }
+    if (!['Sequence View', 'Contig View', 'Alignment View'].includes(tab)) return;
     const seq = d.type === 'sequence';
     const B = (cmd, label, extra = '') => { const c = cmds[cmd]; const en = !c?.enabled || c.enabled(); return `<button class="vt-btn${extra}" type="button" data-cmd="${cmd}" ${en ? '' : 'disabled'} title="${esc(c?.label || label)}${c?.key ? ' (' + c.key + ')' : ''}">${label}</button>`; };
     vt.innerHTML = B('extractRegion', 'Extract') + B('revcomp', 'R.C.') + B('translate', 'Translate') + B('addAnnotation', '<span class="dot" style="background:var(--ann-cds)"></span>Add Annotation') +
@@ -518,8 +552,12 @@ const App = (() => {
     $('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (!b) return; const d = curDoc(); S.tabs[d ? typeKey(d) : 'multi'] = b.dataset.tab; savePrefs(); renderViewer(); });
     $('#viewToolbar').addEventListener('click', e => {
       const dr = e.target.closest('[data-drop]'); if (dr) { dropdown(dr, MENUS()['Annotate & Predict']); return; }
+      const ax = e.target.closest('button[data-aux]');
+      if (ax && !ax.disabled) { auxAction(ax.dataset.aux); return; }
       const b = e.target.closest('[data-cmd]'); if (b && !b.disabled) run(b.dataset.cmd);
     });
+    $('#viewToolbar').addEventListener('input', e => { const k = e.target.dataset.aux; if (k) auxAction(k, e.target); });
+    $('#viewToolbar').addEventListener('change', e => { const k = e.target.dataset.aux; if (k) auxAction(k, e.target); });
     $('#optionsPanel').addEventListener('change', e => {
       const k = e.target.dataset.opt; if (!k) return;
       S.view[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; savePrefs();
@@ -527,8 +565,107 @@ const App = (() => {
     });
   }
 
+  function auxAction(key, el) {
+    const d = curDoc(); if (!d) return;
+    if (key === 'zi') return auxView?.zoomIn();
+    if (key === 'zo') return auxView?.zoomOut();
+    if (key === 'gain') return auxView?.setGain(+el.value);
+    if (key === 'clearTrim') { Store.checkpoint('Clear trim'); delete d.traceTrim; Store.touch(d); Store.commit(); renderViewer(); return; }
+    if (key === 'fastq') { const t = d.trace, r = d.traceTrim || { start: 0, end: t.seq.length }; showText(`FASTQ — ${d.name}`, `@${d.name.replace(/\s+/g, '_')}\n${t.seq.slice(r.start, r.end)}\n+\n${Bio.phredToSanger(t.quality.slice(r.start, r.end))}\n`, d.name.replace(/\W+/g, '_') + '.fastq'); return; }
+    if (key === 'word' || key === 'both') {
+      d.params = { ...(d.params || {}), word: key === 'word' ? +el.value : (d.params?.word || 10), bothStrands: key === 'both' ? el.checked : d.params?.bothStrands !== false };
+      Store.touch(d); Store.commit(); auxView?.setData(d.a, d.b, d.params);
+    }
+  }
+
   // ================= other views =================
   const VIEWS = {
+    'Properties': (d, pane) => {
+      const p = Bio.proteinProps(d.seq);
+      const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+      const comp = Bio.composition(d.seq, true);
+      pane.innerHTML = `<div class="stat-row">
+          ${tile('Length', fmt(p.length), 'residues')}
+          ${tile('Weight', (p.weight / 1000).toFixed(2), 'kDa')}
+          ${tile('Isoelectric point', p.pI.toFixed(2), `net charge ${p.chargeAt7 >= 0 ? '+' : ''}${p.chargeAt7.toFixed(2)} at pH 7`)}
+          ${tile('GRAVY', p.gravy.toFixed(3), p.gravy > 0 ? 'overall hydrophobic' : 'overall hydrophilic')}
+          ${tile('Aliphatic index', p.aliphatic.toFixed(1), 'thermostability proxy')}
+          ${tile('Aromaticity', (p.aromaticity * 100).toFixed(1) + '%', 'F + W + Y')}
+        </div>
+        <div class="section-h">Extinction coefficient at 280 nm</div>
+        <dl class="info-grid">
+          <dt>Cysteines reduced</dt><dd>${fmt(p.extinctionReduced)} M⁻¹ cm⁻¹ · A<sub>280</sub> of a 1 g/L solution = ${(p.extinctionReduced / p.weight).toFixed(3)}</dd>
+          <dt>Cystines formed</dt><dd>${fmt(p.extinctionCystine)} M⁻¹ cm⁻¹ · A<sub>280</sub> of a 1 g/L solution = ${(p.extinctionCystine / p.weight).toFixed(3)}</dd>
+        </dl>
+        <div class="section-h">Hydropathy — Kyte &amp; Doolittle, window <span id="kdWin">9</span></div>
+        <div class="grid-tools"><input type="range" id="kdRange" min="3" max="31" step="2" value="9" aria-label="Hydropathy window"><span class="note">Peaks above zero mark candidate membrane-spanning or buried stretches.</span></div>
+        <div style="overflow-x:auto" id="kdPlot"></div>
+        <div class="section-h">Net charge against pH</div>
+        <div style="overflow-x:auto">${Views.profileSVG(Bio.chargeCurve(d.seq).map(x => x[1]), { label: 'charge (pH 0 → 14)', height: 180, width: Math.max(460, Math.min(880, pane.clientWidth - 40)) })}</div>
+        <div class="section-h">Residue composition</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Residue</th><th>Count</th><th>Fraction</th><th style="width:220px"></th></tr></thead><tbody>
+          ${comp.rows.map(r => `<tr><td><span class="chip"><i style="background:${Views.resColor(r.res, true)}"></i>${esc(r.res)}</span></td><td class="num">${fmt(r.n)}</td><td class="num">${(r.pct * 100).toFixed(1)}%</td><td><span class="bar" style="width:${Math.max(2, r.pct / comp.rows[0].pct * 200)}px"></span></td></tr>`).join('')}
+        </tbody></table></div>`;
+      const plot = () => {
+        const w = +$('#kdRange', pane).value;
+        $('#kdWin', pane).textContent = w;
+        $('#kdPlot', pane).innerHTML = Views.profileSVG(Array.from(Bio.hydropathy(d.seq, w)), { label: 'hydropathy', width: Math.max(460, Math.min(1000, pane.clientWidth - 40)) });
+      };
+      $('#kdRange', pane).addEventListener('input', plot); plot();
+    },
+    'Composition': (d, pane) => {
+      const protein = d.molType === 'Protein';
+      const comp = Bio.composition(d.seq, protein);
+      const seq = Bio.ungap(d.seq);
+      const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+      let head = `<div class="stat-row">${tile('Length', fmt(comp.length), protein ? 'residues' : 'bases')}`;
+      if (!protein) {
+        const gc = Bio.gc(seq), at = 1 - gc;
+        head += tile('GC content', (gc * 100).toFixed(1) + '%', `AT ${(at * 100).toFixed(1)}%`) + tile('Weight', (Bio.molWeight(seq, d.molType) / 1000).toFixed(1), 'kDa, single strand');
+        const ambiguous = seq.replace(/[ACGTU]/g, '').length;
+        head += tile('Ambiguous', fmt(ambiguous), ambiguous ? ((ambiguous / comp.length) * 100).toFixed(2) + '% of the sequence' : 'none');
+      }
+      head += '</div>';
+      pane.innerHTML = head + `<div class="section-h">${protein ? 'Residue' : 'Base'} composition</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>${protein ? 'Residue' : 'Base'}</th><th>Count</th><th>Fraction</th><th style="width:220px"></th></tr></thead><tbody>
+        ${comp.rows.map(r => `<tr><td><span class="chip"><i style="background:${Views.resColor(r.res, protein)}"></i>${esc(r.res)}</span></td><td class="num">${fmt(r.n)}</td><td class="num">${(r.pct * 100).toFixed(2)}%</td><td><span class="bar" style="width:${Math.max(2, r.pct / comp.rows[0].pct * 200)}px"></span></td></tr>`).join('')}
+        </tbody></table></div>` + (protein ? '' : `
+        <div class="section-h">Codon usage</div>
+        <div class="grid-tools"><label class="fld check"><span>Reading frame</span><select id="cuFrame"><option value="0">1</option><option value="1">2</option><option value="2">3</option></select></label><span class="note">RSCU above 1 marks a codon used more often than its synonyms would be by chance.</span></div>
+        <div id="cuTable" style="overflow-x:auto"></div>`);
+      if (!protein) {
+        const draw = () => {
+          const u = Bio.codonUsage(seq, +$('#cuFrame', pane).value, d.geneticCode || 1);
+          const groups = {};
+          u.rows.forEach(r => { (groups[r.aa] = groups[r.aa] || []).push(r); });
+          $('#cuTable', pane).innerHTML = `<table class="grid"><thead><tr><th>Amino acid</th><th>Codon</th><th>Count</th><th>/1000</th><th>Fraction</th><th>RSCU</th></tr></thead><tbody>${
+            Object.keys(groups).sort().map(aa => groups[aa].map((r, i) => `<tr><td>${i ? '' : `<span class="chip"><i style="background:${Views.resColor(aa, true)}"></i>${aa === '*' ? 'Stop' : aa}</span>`}</td><td style="font-family:var(--font-mono)">${r.codon}</td><td class="num">${fmt(r.count)}</td><td class="num">${r.per1000.toFixed(1)}</td><td class="num">${(r.fraction * 100).toFixed(1)}%</td><td class="num" style="color:${r.rscu > 1.2 ? 'var(--good)' : r.rscu < 0.6 ? 'var(--bad)' : 'inherit'}">${r.rscu.toFixed(2)}</td></tr>`).join('')).join('')
+          }</tbody></table><p class="note">${fmt(u.total)} codons read in this frame with the ${esc(Bio.codeName(d.geneticCode))} table.</p>`;
+        };
+        $('#cuFrame', pane).addEventListener('change', draw); draw();
+      }
+    },
+    'Sequence Logo': (d, pane) => {
+      const protein = d.molType === 'Protein';
+      const rows = d.subtype === 'contig' ? d.rows.filter(r => !r.ref) : d.rows;
+      const span = 120;
+      let from = 0;
+      const draw = () => {
+        const to = Math.min(d.ncols, from + span);
+        $('#lgPlot', pane).innerHTML = Views.logoSVG(rows, d.ncols, protein, { from, to });
+        $('#lgPos', pane).textContent = `${fmt(from + 1)} – ${fmt(to)} of ${fmt(d.ncols)}`;
+        $('#lgPrev', pane).disabled = from <= 0;
+        $('#lgNext', pane).disabled = to >= d.ncols;
+      };
+      pane.innerHTML = `<div class="grid-tools">
+          <button class="btn" type="button" id="lgPrev">←</button><button class="btn" type="button" id="lgNext">→</button>
+          <span class="note" id="lgPos"></span><span style="flex:1"></span>
+          <span class="note">Letter height is information content: ${protein ? 'up to 4.32' : 'up to 2'} bits per column, corrected for ${rows.length} sequences.</span>
+        </div><div style="overflow-x:auto" id="lgPlot"></div>`;
+      $('#lgPrev', pane).onclick = () => { from = Math.max(0, from - span); draw(); };
+      $('#lgNext', pane).onclick = () => { from = Math.min(Math.max(0, d.ncols - span), from + span); draw(); };
+      draw();
+    },
     'Annotations': (d, pane) => {
       const rows = d.type === 'sequence' ? [{ name: d.name, annotations: d.annotations || [], ri: 0 }] : d.rows.map((r, i) => ({ name: r.name, annotations: r.annotations || [], ri: i })).filter(r => r.annotations.length);
       const all = rows.flatMap(r => r.annotations.map((a, ai) => ({ ...a, track: r.name, ri: r.ri, ai, orig: a })));
@@ -706,7 +843,23 @@ const App = (() => {
     for (const f of files) {
       const text = await f.text();
       if (/\.json$/i.test(f.name)) { try { const data = JSON.parse(text); if (data.folders && data.docs) { await restoreFrom(data); continue; } } catch (e) { toast(`${f.name}: not a valid backup`, true); continue; } }
-      if (/\.(ab1|scf)$/i.test(f.name)) { toast(`${f.name}: chromatogram files are not supported yet — export FASTA/FASTQ from your sequencer software.`, true); continue; }
+      if (/\.(ab1|abi)$/i.test(f.name)) {
+        try {
+          const t = Bio.parseAB1(await f.arrayBuffer());
+          Store.checkpoint('Import chromatogram');
+          const trim = Bio.trimByQuality(t.quality, 20, 10);
+          addDocs([{
+            type: 'sequence', name: t.name || f.name.replace(/\.[^.]+$/, ''), seq: t.seq, molType: 'DNA', topology: 'linear',
+            annotations: [], readDirection: 'forward',
+            description: ['Chromatogram', t.instrument, t.runDate].filter(Boolean).join(' · '),
+            trace: { seq: t.seq, quality: t.quality, peaks: t.peaks, traces: t.traces, order: t.order },
+            traceTrim: trim.end - trim.start >= 20 && (trim.start || trim.end < t.seq.length) ? trim : undefined,
+          }]);
+          n++;
+        } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+        continue;
+      }
+      if (/\.scf$/i.test(f.name)) { toast(`${f.name}: SCF traces are not read yet — export .ab1 or FASTQ from your sequencer software.`, true); continue; }
       n += importText(text, f.name);
     }
     return n;

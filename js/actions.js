@@ -185,13 +185,14 @@
   cmd('translate', 'Translate…', () => {
     const i = vsel(), ds = dnaDocs(); const useSel = i && ds.length === 1 && V()?.m.kind === 'single';
     const cdsCount = ds.reduce((n, d) => n + (d.annotations || []).filter(a => a.type === 'CDS').length, 0);
-    dialog({ title: 'Translate', body: `<p>${useSel ? `Translating the selected ${fmt(i.cols)} bases of ${esc(ds[0].name)}.` : `Translating ${ds.length} sequence${ds.length > 1 ? 's' : ''}.`}</p>` + F.row(F.select('frame', 'Reading frame', [['0', 'Frame 1'], ['1', 'Frame 2'], ['2', 'Frame 3'], ['rc0', 'Reverse frame 1'], ['rc1', 'Reverse frame 2'], ['rc2', 'Reverse frame 3'], ...(cdsCount ? [['cds', `Each CDS annotation (${cdsCount})`]] : [])], cdsCount && !useSel ? 'cds' : '0'), F.select('code', 'Genetic code', [['std', 'Standard']], 'std')) + F.check('stop', 'Stop at first stop codon', false),
+    dialog({ title: 'Translate', body: `<p>${useSel ? `Translating the selected ${fmt(i.cols)} bases of ${esc(ds[0].name)}.` : `Translating ${ds.length} sequence${ds.length > 1 ? 's' : ''}.`}</p>` + F.row(F.select('frame', 'Reading frame', [['0', 'Frame 1'], ['1', 'Frame 2'], ['2', 'Frame 3'], ['rc0', 'Reverse frame 1'], ['rc1', 'Reverse frame 2'], ['rc2', 'Reverse frame 3'], ...(cdsCount ? [['cds', `Each CDS annotation (${cdsCount})`]] : [])], cdsCount && !useSel ? 'cds' : '0'), F.select('code', 'Genetic code', Bio.codeList(), ds[0].geneticCode || 1)) + F.check('stop', 'Stop at first stop codon', false),
       buttons: [{ label: 'Cancel' }, { label: 'Translate', primary: true, action: api => {
         const o = api.vals(); const out = [];
         for (const d of ds) {
-          if (o.frame === 'cds') { (d.annotations || []).filter(a => a.type === 'CDS').forEach(a => { let s = d.seq.slice(a.start, a.end); if (a.strand < 0) s = Bio.revcomp(s); out.push(rec2doc({ name: a.name.replace(/ CDS$/, ''), seq: Bio.translate(s, 0, o.stop).replace(/\*$/, ''), molType: 'Protein', description: `CDS ${a.start + 1}–${a.end} of ${d.name}` })); }); continue; }
+          const code = +o.code || d.geneticCode || 1;
+          if (o.frame === 'cds') { (d.annotations || []).filter(a => a.type === 'CDS').forEach(a => { let s = d.seq.slice(a.start, a.end); if (a.strand < 0) s = Bio.revcomp(s); out.push(rec2doc({ name: a.name.replace(/ CDS$/, ''), seq: Bio.translate(s, 0, o.stop, code).replace(/\*$/, ''), molType: 'Protein', description: `CDS ${a.start + 1}–${a.end} of ${d.name}` })); }); continue; }
           let s = useSel ? i.text : d.seq; const rc = o.frame.startsWith('rc'); if (rc) s = Bio.revcomp(s); const f = +o.frame.replace('rc', '');
-          out.push(rec2doc({ name: `${d.name} translation${useSel ? ` ${i.u0 + 1}–${i.u1}` : ''}`, seq: Bio.translate(s, f, o.stop), molType: 'Protein', description: `${rc ? 'Reverse frame ' : 'Frame '}${f + 1} of ${d.name}` }));
+          out.push(rec2doc({ name: `${d.name} translation${useSel ? ` ${i.u0 + 1}–${i.u1}` : ''}`, seq: Bio.translate(s, f, o.stop, code), molType: 'Protein', description: `${rc ? 'Reverse frame ' : 'Frame '}${f + 1} of ${d.name}, ${Bio.codeName(code)} table` }));
         }
         if (!out.length) { toast('Nothing to translate', true); return false; }
         Store.checkpoint('Translate'); addDocs(out, ds[0].folderId); toast(`Created ${out.length} protein sequence${out.length > 1 ? 's' : ''}`);
@@ -399,7 +400,7 @@
     const ds = dnaDocs();
     dialog({ title: 'Find ORFs', body: F.row(F.num('min', 'Minimum length (codons)', 100, { min: 10 }), F.select('start', 'Start codon', [['atg', 'ATG only'], ['any', 'Any (stop to stop)']], 'atg')) + F.check('nested', 'Skip ORFs that lie inside a larger ORF on the same strand', true) + F.check('replace', 'Replace ORF annotations from a previous run', true),
       buttons: [{ label: 'Cancel' }, { label: 'Find', primary: true, action: api => { const o = api.vals(); Store.checkpoint('Find ORFs'); let total = 0;
-        ds.forEach(d => { let orfs = Bio.findORFs(d.seq, d.topology === 'circular', o.min, o.start === 'atg'); if (o.nested) orfs = orfs.filter(x => !orfs.some(y => y !== x && y.strand === x.strand && y.start <= x.start && y.end >= x.end && (y.end - y.start) > (x.end - x.start))); if (o.replace) d.annotations = (d.annotations || []).filter(a => a.type !== 'ORF'); d.annotations = d.annotations || []; orfs.forEach((x, k) => d.annotations.push({ name: `ORF ${k + 1} (${Math.round((x.end - x.start) / 3) - 1} aa)`, type: 'ORF', start: x.start, end: x.end, strand: x.strand })); total += orfs.length; Store.touch(d); });
+        ds.forEach(d => { let orfs = Bio.findORFs(d.seq, d.topology === 'circular', o.min, o.start === 'atg', d.geneticCode || 1); if (o.nested) orfs = orfs.filter(x => !orfs.some(y => y !== x && y.strand === x.strand && y.start <= x.start && y.end >= x.end && (y.end - y.start) > (x.end - x.start))); if (o.replace) d.annotations = (d.annotations || []).filter(a => a.type !== 'ORF'); d.annotations = d.annotations || []; orfs.forEach((x, k) => d.annotations.push({ name: `ORF ${k + 1} (${Math.round((x.end - x.start) / 3) - 1} aa)`, type: 'ORF', start: x.start, end: x.end, strand: x.strand })); total += orfs.length; Store.touch(d); });
         Store.commit(); V()?.invalidate(); App.renderViewer(true); App.renderTable(); toast(`Found ${total} ORF${total === 1 ? '' : 's'}`); } }] });
   }, { enabled: () => dnaDocs().length > 0 });
   cmd('findMotif', 'Find Motifs…', () => {
@@ -421,6 +422,119 @@
     const ds = seqDocs(); const types = [...new Set(ds.flatMap(d => (d.annotations || []).map(a => a.type)))]; if (!types.length) return toast('No annotations to remove', true);
     dialog({ title: 'Remove Annotations', body: F.select('t', 'Type', [['*', 'All annotations'], ...types], types.includes('ORF') ? 'ORF' : '*'), buttons: [{ label: 'Cancel' }, { label: 'Remove', danger: true, action: api => { const t = api.vals().t; Store.checkpoint('Remove annotations'); ds.forEach(d => { d.annotations = t === '*' ? [] : (d.annotations || []).filter(a => a.type !== t); Store.touch(d); }); Store.commit(); V()?.invalidate(); App.renderViewer(true); } }] });
   }, { enabled: () => seqDocs().length > 0 });
+
+  // ============ comparison, PCR and assembly ============
+  cmd('dotPlot', 'Dot Plot…', () => {
+    const recs = seqRecords();
+    const others = Store.db.docs.filter(x => x.type === 'sequence' && x.folderId !== 'trash').slice(0, 200).map(x => [`doc:${x.id}`, `${x.name} (${fmt(Bio.ungap(x.seq).length)})`]);
+    const choices = [...recs.map((r, i) => [`sel:${i}`, `${r.name} (${fmt(r.seq.length)}, selected)`]), ...others];
+    dialog({
+      title: 'Dot Plot',
+      body: F.row(F.select('a', 'Horizontal sequence', choices, 'sel:0'), F.select('b', 'Vertical sequence', choices, recs.length > 1 ? 'sel:1' : 'sel:0'))
+        + F.row(F.num('word', 'Word size', 10, { min: 4, max: 40 }), F.select('both', 'Strands', [['1', 'Both strands'], ['0', 'Forward only']], '1'))
+        + F.note('A diagonal run of dots is a shared stretch; a line crossing the other way is an inversion, and a gap in the diagonal is an indel.'),
+      buttons: [{ label: 'Cancel' }, { label: 'Plot', primary: true, action: api => {
+        const o = api.vals();
+        const get = v => { if (v.startsWith('sel:')) { const r = recs[+v.slice(4)]; return { name: r.name, seq: r.seq }; } const x = Store.doc(v.slice(4)); return { name: x.name, seq: Bio.ungap(x.seq) }; };
+        const a = get(o.a), b = get(o.b);
+        if (!a.seq.length || !b.seq.length) { toast('Both sequences need bases.', true); return false; }
+        Store.checkpoint('Dot plot');
+        addDocs([{ type: 'dotplot', name: `${a.name} vs ${b.name}`, a, b, params: { word: o.word || 10, bothStrands: o.both === '1' }, description: `Dot plot, word size ${o.word || 10}`, molType: 'DNA' }]);
+      } }],
+    });
+  }, { enabled: () => seqRecords().length >= 1 });
+
+  cmd('simulatePCR', 'Simulate PCR…', () => {
+    const d = curSeqDoc();
+    const shortSeqs = Store.db.docs.filter(x => x.type === 'sequence' && x.molType !== 'Protein' && x.folderId !== 'trash' && Bio.ungap(x.seq).length <= 60);
+    const guessF = shortSeqs.find(x => /\bF\b|forward|fwd/i.test(x.name)), guessR = shortSeqs.find(x => /\bR\b|reverse|rev/i.test(x.name));
+    const api = dialog({
+      title: `Simulate PCR — ${d.name}`, wide: true,
+      body: F.row(F.text('f', 'Forward primer (5′→3′)', guessF ? Bio.ungap(guessF.seq) : ''), F.text('r', 'Reverse primer (5′→3′)', guessR ? Bio.ungap(guessR.seq) : ''))
+        + F.row(F.num('mm', 'Mismatches allowed', 0, { min: 0, max: 4 }), F.num('max', 'Largest product (bp)', 10000, { min: 100 }))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Find products</button><span class="note" data-msg>The last five bases at each 3′ end must match exactly, as a polymerase will not extend from a mismatched terminus.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>Product</th><th>Binds</th><th>Fwd Tm</th><th>Rev Tm</th><th>Mismatches</th></tr></thead><tbody data-res><tr><td colspan="6" class="note">Enter both primers, then press “Find products”.</td></tr></tbody></table></div>`,
+      buttons: [{ label: 'Close' }, { label: 'Save selected product', primary: true, action: () => save() }],
+    });
+    let products = [];
+    const go = () => {
+      const o = api.vals(), f = Bio.clean(o.f), r = Bio.clean(o.r);
+      if (f.length < 10 || r.length < 10) { $('[data-msg]', api.form).textContent = 'Both primers need at least 10 bases.'; return; }
+      const res = Bio.simulatePCR(d.seq, f, r, { circular: d.topology === 'circular', mismatches: o.mm || 0, maxLength: o.max || 10000 });
+      products = res.products;
+      $('[data-msg]', api.form).textContent = `${res.forwardSites} forward and ${res.reverseSites} reverse binding sites.`;
+      $('[data-res]', api.form).innerHTML = products.length
+        ? products.map((p, k) => `<tr><td><input type="radio" name="prod" value="${k}" ${k ? '' : 'checked'} aria-label="Product ${k + 1}"></td><td class="num">${fmt(p.length)} bp</td><td>${fmt(p.start + 1)}–${fmt(p.end)}</td><td class="num">${Bio.tm(Bio.clean(o.f)).toFixed(1)}</td><td class="num">${Bio.tm(Bio.clean(o.r)).toFixed(1)}</td><td class="num">${p.fwdSite.mismatches + p.revSite.mismatches}</td></tr>`).join('')
+        : '<tr><td colspan="6">No product. Check the primer orientation, or allow a mismatch.</td></tr>';
+    };
+    $('[data-go]', api.form).onclick = go;
+    if (guessF && guessR) go();
+    function save() {
+      const k = +($('input[name=prod]:checked', api.form)?.value ?? -1), p = products[k];
+      if (!p) { toast('Find and pick a product first.', true); return false; }
+      Store.checkpoint('PCR product');
+      const anns = (d.annotations || []).filter(a => a.start >= p.start && a.end <= p.start + p.length).map(a => ({ ...a, start: a.start - p.start, end: a.end - p.start }));
+      anns.push({ name: 'Forward primer', type: 'primer_bind', start: 0, end: Bio.clean(api.vals().f).length, strand: 1 });
+      anns.push({ name: 'Reverse primer', type: 'primer_bind', start: p.length - Bio.clean(api.vals().r).length, end: p.length, strand: -1 });
+      addDocs([rec2doc({ name: `${d.name} PCR product (${fmt(p.length)} bp)`, seq: p.seq, molType: 'DNA', annotations: anns, description: `Amplified from ${d.name}, ${fmt(p.start + 1)}–${fmt(p.end)}` })], d.folderId);
+    }
+  }, { enabled: () => !!curSeqDoc() && curSeqDoc().molType !== 'Protein' });
+
+  cmd('assembleFrags', 'Assemble Fragments…', () => {
+    const ds = dnaDocs();
+    dialog({
+      title: 'Assemble Fragments',
+      body: `<p>Joins ${ds.length} fragments wherever one ends with the same bases another begins with, trying both orientations — the overlap-directed join used by Gibson and In-Fusion cloning.</p>`
+        + F.row(F.num('min', 'Minimum overlap (bp)', 20, { min: 8 }), F.num('max', 'Largest overlap to test (bp)', 120, { min: 20 }))
+        + F.check('circ', 'Circularise when the ends overlap', true) + F.text('name', 'Name', 'Assembled construct'),
+      buttons: [{ label: 'Cancel' }, { label: 'Assemble', primary: true, action: api => busy('Assembling', () => {
+        const o = api.vals();
+        const res = Bio.assembleFragments(ds.map(x => ({ name: x.name, seq: x.seq })), { minOverlap: o.min, maxOverlap: o.max, circular: o.circ });
+        if (res.order.length < 2) throw new Error(`No fragment overlapped ${ds[0].name} by ${o.min} bp or more. Lower the minimum overlap, or check that the fragments really share ends.`);
+        Store.checkpoint('Assemble fragments');
+        const anns = res.order.map(x => ({ name: x.name, type: 'misc_feature', start: x.start, end: Math.min(x.end, res.seq.length), strand: 1 }));
+        addDocs([rec2doc({ name: o.name, seq: res.seq, molType: 'DNA', topology: res.circular ? 'circular' : 'linear', annotations: anns, description: `${res.order.length} fragments joined${res.circular ? ', circularised' : ''}` })]);
+        toast(res.missing.length ? `Joined ${res.order.length} fragments; ${res.missing.length} did not overlap: ${res.missing.join(', ')}` : `Joined all ${res.order.length} fragments into ${fmt(res.seq.length)} bp${res.circular ? ' (circular)' : ''}`, res.missing.length > 0);
+      }) }],
+    });
+  }, { enabled: () => dnaDocs().length >= 2 });
+
+  cmd('trimQuality', 'Trim by Quality…', () => {
+    const ds = selDocs().filter(x => x.trace || x.quality);
+    dialog({
+      title: 'Trim by Quality',
+      body: `<p>Walks in from each end until a window of bases clears the threshold, which removes the noisy run-in and the decaying tail of a read.</p>`
+        + F.row(F.num('q', 'Phred threshold', 20, { min: 5, max: 60 }), F.num('win', 'Window (bases)', 10, { min: 3, max: 50 }))
+        + F.select('mode', 'Result', [['mark', 'Mark the trimmed region in the chromatogram'], ['copy', 'Also save the trimmed sequence as a new document']], 'mark'),
+      buttons: [{ label: 'Cancel' }, { label: 'Trim', primary: true, action: api => {
+        const o = api.vals(); Store.checkpoint('Trim by quality'); const made = [];
+        let kept = 0, total = 0;
+        for (const x of ds) {
+          const q = (x.trace || x).quality; if (!q || !q.length) continue;
+          const t = Bio.trimByQuality(q, o.q, o.win);
+          x.traceTrim = t; Store.touch(x);
+          total += q.length; kept += t.end - t.start;
+          if (o.mode === 'copy' && t.end > t.start) made.push(rec2doc({ name: `${x.name} trimmed`, seq: Bio.ungap(x.seq).slice(t.start, t.end), molType: x.molType || 'DNA', description: `Quality-trimmed ${fmt(t.start + 1)}–${fmt(t.end)} of ${x.name}` }));
+        }
+        if (made.length) addDocs(made, ds[0].folderId); else { Store.commit(); afterChange(); }
+        toast(`Kept ${fmt(kept)} of ${fmt(total)} bases (${Math.round((kept / Math.max(1, total)) * 100)}%) across ${ds.length} read${ds.length > 1 ? 's' : ''}`);
+      } }],
+    });
+  }, { enabled: () => selDocs().some(x => x.trace || x.quality) });
+
+  cmd('setCode', 'Set Genetic Code…', () => {
+    const ds = dnaDocs();
+    dialog({
+      title: 'Set Genetic Code',
+      body: F.select('code', `Translation table for ${ds.length} sequence${ds.length > 1 ? 's' : ''}`, Bio.codeList(), ds[0].geneticCode || 1)
+        + F.note('The table is stored with the document and used by Translate, Find ORFs, the translation track and codon usage.'),
+      buttons: [{ label: 'Cancel' }, { label: 'Apply', primary: true, action: api => {
+        const c = +api.vals().code; Store.checkpoint('Set genetic code');
+        ds.forEach(x => { x.geneticCode = c; Store.touch(x); });
+        Store.commit(); App.renderTable(); App.renderViewer(true); toast(`Using the ${Bio.codeName(c)} table`);
+      } }],
+    });
+  }, { enabled: () => dnaDocs().length > 0 });
 
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[

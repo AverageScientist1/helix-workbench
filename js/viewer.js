@@ -609,5 +609,280 @@ const Views = (() => {
     return s + '</svg>';
   }
 
-  return { SeqViewer, MapView, treeSVG, gelSVG, lengthsSVG, refreshColors, annColor, resColor, esc, fmt, colors: () => C };
+  // ================= Chromatogram =================
+  // Traces are drawn in sample space but laid out in base space: each called base gets a
+  // fixed column, and the samples between two peaks are stretched across the gap, so a
+  // compressed run of peaks stays as readable as an evenly spaced one.
+  class TraceView {
+    constructor(host, hooks) {
+      this.host = host; this.hooks = hooks || {};
+      host.innerHTML = '<div class="trace"><canvas class="trace-canvas"></canvas><div class="trace-scroll" tabindex="0" aria-label="Chromatogram"><div class="trace-spacer"></div></div><div class="sv-tip" hidden></div></div>';
+      this.cv = host.querySelector('.trace-canvas'); this.sc = host.querySelector('.trace-scroll');
+      this.sp = host.querySelector('.trace-spacer'); this.tip = host.querySelector('.sv-tip');
+      this.px = 14; this.gain = 1; this.sel = null;
+      this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(this.sc);
+      this.sc.addEventListener('scroll', () => this.queue());
+      this.sc.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); this.setZoom(this.px * (e.deltaY < 0 ? 1.25 : 0.8)); } }, { passive: false });
+      this.sc.addEventListener('mousemove', e => this.hover(e));
+      this.sc.addEventListener('mouseleave', () => { this.tip.hidden = true; });
+      this.sc.addEventListener('click', e => { const b = this.baseAt(e); if (b >= 0) { this.sel = b; this.draw(); this.hooks.onPick?.(b); } });
+    }
+    destroy() { cancelAnimationFrame(this.raf); cancelAnimationFrame(this.zoomRaf); this.ro.disconnect(); }
+    setData(d) {
+      this.d = d;
+      this.order = (d.order || 'GATC').split('').filter(b => d.traces[b]);
+      this.nSamples = Math.max(0, ...this.order.map(b => d.traces[b].length));
+      let peak = 1; for (const b of this.order) for (const v of d.traces[b]) if (v > peak) peak = v;
+      this.peakMax = peak;
+      this.trim = d.trim || null;
+      this.buildMap(); this.resize();
+    }
+    // sample index -> x, from the called peak positions
+    buildMap() {
+      const d = this.d, n = d.seq.length, pk = d.peaks, px = this.px;
+      const map = new Float32Array(this.nSamples || 1);
+      if (!pk.length || !this.nSamples) { for (let i = 0; i < map.length; i++) map[i] = i * px; this.map = map; this.width = map.length * px; return; }
+      const step = pk.length > 1 ? (pk[pk.length - 1] - pk[0]) / (pk.length - 1) : 12;
+      let b = 0;
+      for (let s = 0; s < this.nSamples; s++) {
+        while (b < n - 1 && pk[b + 1] <= s) b++;
+        let x;
+        if (s <= pk[0]) x = (s - pk[0]) / step * px;
+        else if (b >= n - 1) x = (n - 1) * px + (s - pk[n - 1]) / step * px;
+        else x = (b + (s - pk[b]) / Math.max(1, pk[b + 1] - pk[b])) * px;
+        map[s] = x;
+      }
+      this.map = map;
+      this.width = Math.max(n * px, map[this.nSamples - 1]) + px * 2;
+    }
+    setZoom(px) {
+      const lo = 2, hi = 48, to = Math.max(lo, Math.min(hi, px));
+      const mid = (this.sc.scrollLeft + this.sc.clientWidth / 2) / this.px;
+      this.px = to; this.buildMap();
+      this.sp.style.width = this.width + 'px';
+      this.sc.scrollLeft = mid * to - this.sc.clientWidth / 2;
+      this.queue(); this.hooks.onZoom?.(Math.round(to / 14 * 100));
+    }
+    zoomIn() { this.setZoom(this.px * 1.5); } zoomOut() { this.setZoom(this.px / 1.5); }
+    setGain(g) { this.gain = g; this.queue(); }
+    scrollToBase(i) { this.sc.scrollLeft = i * this.px - this.sc.clientWidth / 2; this.queue(); }
+    resize() {
+      if (!this.d) return;
+      const dpr = devicePixelRatio || 1, W = this.sc.clientWidth, H = this.sc.clientHeight;
+      this.cv.width = Math.max(1, W * dpr); this.cv.height = Math.max(1, H * dpr);
+      this.cv.style.width = W + 'px'; this.cv.style.height = H + 'px';
+      this.sp.style.width = this.width + 'px'; this.sp.style.height = '1px';
+      this.draw();
+    }
+    queue() { if (this.raf) return; this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); }); }
+    baseAt(ev) {
+      const r = this.sc.getBoundingClientRect();
+      const i = Math.round((ev.clientX - r.left + this.sc.scrollLeft) / this.px);
+      return i >= 0 && i < this.d.seq.length ? i : -1;
+    }
+    hover(ev) {
+      const i = this.baseAt(ev);
+      if (i < 0) { this.tip.hidden = true; return; }
+      const q = this.d.quality[i];
+      this.tip.hidden = false;
+      this.tip.innerHTML = `<b>${this.d.seq[i]} at ${fmt(i + 1)}</b><span>${q == null ? 'no quality score' : 'Phred ' + q + (q >= 40 ? ' · excellent' : q >= 20 ? ' · good' : ' · poor')}</span>`;
+      const hb = this.host.getBoundingClientRect();
+      this.tip.style.left = Math.min(ev.clientX - hb.left + 13, hb.width - 220) + 'px';
+      this.tip.style.top = Math.max(4, ev.clientY - hb.top - 46) + 'px';
+      this.hooks.onHover?.(i);
+    }
+    draw() {
+      const d = this.d; if (!d || !this.cv.width) return;
+      const ctx = this.cv.getContext('2d'), dpr = devicePixelRatio || 1;
+      const W = this.sc.clientWidth, H = this.sc.clientHeight, sl = this.sc.scrollLeft;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+      const rulerH = 20, baseH = 20, qualH = 30, top = rulerH + baseH + qualH;
+      const traceTop = top + 6, traceH = Math.max(40, H - traceTop - 8);
+      const px = this.px, n = d.seq.length;
+      const b0 = Math.max(0, Math.floor(sl / px) - 2), b1 = Math.min(n, Math.ceil((sl + W) / px) + 2);
+      const X = i => i * px - sl;
+
+      // trimmed flanks sit behind everything else
+      if (this.trim) {
+        ctx.fillStyle = alpha(C.faint, 0.16);
+        if (this.trim.start > 0) ctx.fillRect(X(0), 0, X(this.trim.start) - X(0), H);
+        if (this.trim.end < n) ctx.fillRect(X(this.trim.end), 0, X(n) - X(this.trim.end), H);
+      }
+      // quality bars
+      const qh = qualH - 8;
+      ctx.fillStyle = C.faint; ctx.font = `9.5px ${C['font-ui']}`; ctx.textAlign = 'left';
+      for (let i = b0; i < b1; i++) {
+        const q = d.quality[i]; if (q == null) continue;
+        const h = Math.min(1, q / 50) * qh;
+        ctx.fillStyle = q >= 30 ? C.good : q >= 20 ? C.warn : C.bad;
+        ctx.globalAlpha = 0.5;
+        ctx.fillRect(X(i) - px / 2 + 0.5, rulerH + baseH + qualH - 4 - h, Math.max(1, px - 1), h);
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle = C.line; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, top - 0.5); ctx.lineTo(W, top - 0.5); ctx.stroke();
+
+      // traces
+      ctx.lineWidth = 1.4; ctx.lineJoin = 'round';
+      const scale = traceH / (this.peakMax / this.gain);
+      const s0 = this.sampleNear(b0), s1 = this.sampleNear(b1);
+      for (const base of this.order) {
+        const t = d.traces[base];
+        ctx.strokeStyle = resColor(base, false); ctx.beginPath();
+        let started = false;
+        for (let s = s0; s <= s1 && s < t.length; s++) {
+          const x = this.map[s] - sl, y = traceTop + traceH - Math.min(traceH, t[s] * scale);
+          if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      // base calls
+      ctx.font = `600 ${Math.min(14, Math.max(9, px - 1))}px ${C['font-mono']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (let i = b0; i < b1; i++) {
+        const ch = d.seq[i], x = X(i);
+        if (i === this.sel) { ctx.fillStyle = C.sel; ctx.fillRect(x - px / 2, rulerH, px, H - rulerH); ctx.fillStyle = C['sel-line']; ctx.fillRect(x - px / 2, rulerH, 1.5, H - rulerH); }
+        if (px >= 5) { ctx.fillStyle = ch === 'N' ? C['nt-n'] : resColor(ch, false); ctx.fillText(ch, x, rulerH + baseH / 2); }
+      }
+      // ruler
+      ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, rulerH);
+      const step = niceStep(66, px);
+      ctx.fillStyle = C.muted; ctx.font = `10px ${C['font-ui']}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      for (let i = Math.max(step, Math.ceil(b0 / step) * step); i < b1; i += step) {
+        ctx.fillRect(Math.round(X(i - 1)), rulerH - 5, 1, 4);
+        ctx.fillText(fmt(i), X(i - 1), rulerH - 7);
+      }
+      ctx.fillStyle = C.line; ctx.fillRect(0, rulerH - 1, W, 1);
+    }
+    sampleNear(base) {
+      const pk = this.d.peaks;
+      if (!pk.length) return Math.max(0, Math.min(this.nSamples - 1, base));
+      const i = Math.max(0, Math.min(pk.length - 1, base));
+      return Math.max(0, Math.min(this.nSamples - 1, pk[i]));
+    }
+  }
+
+  // ================= Dot plot =================
+  class DotPlotView {
+    constructor(host, hooks) {
+      this.host = host; this.hooks = hooks || {};
+      host.innerHTML = '<div class="dotplot"><canvas></canvas><div class="sv-tip" hidden></div></div>';
+      this.cv = host.querySelector('canvas'); this.tip = host.querySelector('.sv-tip');
+      this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(host);
+      this.cv.addEventListener('mousemove', e => this.hover(e));
+      this.cv.addEventListener('mouseleave', () => { this.tip.hidden = true; });
+    }
+    destroy() { this.ro.disconnect(); }
+    setData(a, b, opt) { this.a = a; this.b = b; this.opt = opt || {}; this.grid = null; this.draw(); }
+    draw() {
+      if (!this.a) return;
+      const W = this.host.clientWidth, H = this.host.clientHeight; if (!W || !H) return;
+      const dpr = devicePixelRatio || 1;
+      this.cv.width = W * dpr; this.cv.height = H * dpr; this.cv.style.width = W + 'px'; this.cv.style.height = H + 'px';
+      const ctx = this.cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+      const pad = { l: 62, r: 18, t: 20, b: 46 };
+      const side = Math.max(60, Math.min(W - pad.l - pad.r, H - pad.t - pad.b));
+      this.box = { x: pad.l, y: pad.t, w: side, h: side };
+      if (!this.grid || this.grid.side !== side) {
+        this.grid = { side, data: Bio.dotPlotGrid(this.a.seq, this.b.seq, this.opt.word || 10, side, side, this.opt.bothStrands !== false) };
+      }
+      const { data } = this.grid;
+      ctx.fillStyle = C.panel; ctx.fillRect(pad.l, pad.t, side, side);
+      const img = ctx.createImageData(side, side);
+      const fwd = hexRGB(C.accent), rev = hexRGB(C.rev);
+      for (let i = 0; i < data.length; i++) {
+        const v = data[i]; if (!v) continue;
+        const c = v & 1 ? fwd : rev, o = i * 4;
+        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 235;
+      }
+      ctx.putImageData(img, pad.l, pad.t);
+      ctx.strokeStyle = C['line-strong']; ctx.lineWidth = 1; ctx.strokeRect(pad.l + 0.5, pad.t + 0.5, side - 1, side - 1);
+      // axes
+      ctx.fillStyle = C.muted; ctx.font = `10px ${C['font-ui']}`;
+      const ticks = (len, n) => { const s = niceStep(1, n / len) ; return s; };
+      const stepA = niceRound(this.a.seq.length / 6), stepB = niceRound(this.b.seq.length / 6);
+      ctx.textAlign = 'center';
+      for (let p = 0; p <= this.a.seq.length; p += stepA) { const x = pad.l + (p / this.a.seq.length) * side; ctx.fillRect(x, pad.t + side, 1, 4); ctx.fillText(fmt(p), x, pad.t + side + 15); }
+      ctx.textAlign = 'right';
+      for (let p = 0; p <= this.b.seq.length; p += stepB) { const y = pad.t + (p / this.b.seq.length) * side; ctx.fillRect(pad.l - 4, y, 4, 1); ctx.fillText(fmt(p), pad.l - 8, y + 3.5); }
+      ctx.fillStyle = C.fg; ctx.font = `11.5px ${C['font-ui']}`; ctx.textAlign = 'center';
+      ctx.fillText(fitText(ctx, this.a.name, side), pad.l + side / 2, pad.t + side + 34);
+      ctx.save(); ctx.translate(14, pad.t + side / 2); ctx.rotate(-Math.PI / 2);
+      ctx.fillText(fitText(ctx, this.b.name, side), 0, 0); ctx.restore();
+    }
+    hover(e) {
+      if (!this.box) return;
+      const r = this.cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, bx = this.box;
+      if (x < bx.x || x > bx.x + bx.w || y < bx.y || y > bx.y + bx.h) { this.tip.hidden = true; return; }
+      const i = Math.round(((x - bx.x) / bx.w) * this.a.seq.length), j = Math.round(((y - bx.y) / bx.h) * this.b.seq.length);
+      this.tip.hidden = false;
+      this.tip.innerHTML = `<b>${esc(this.a.name)} ${fmt(i)}</b><span>${esc(this.b.name)} ${fmt(j)}</span>`;
+      const hb = this.host.getBoundingClientRect();
+      this.tip.style.left = Math.min(x + 14, hb.width - 230) + 'px'; this.tip.style.top = (y + 14) + 'px';
+    }
+  }
+  function niceRound(v) { const p = Math.pow(10, Math.floor(Math.log10(Math.max(1, v)))); for (const m of [1, 2, 2.5, 5, 10]) if (p * m >= v) return Math.max(1, Math.round(p * m)); return p * 10; }
+  function hexRGB(hex) {
+    if (!hex || hex[0] !== '#') return [90, 90, 200];
+    let h = hex.slice(1); if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  // ================= Sequence logo =================
+  function logoSVG(rows, ncols, protein, opt = {}) {
+    const { columns, maxBits } = Bio.columnLogo(rows, ncols, protein);
+    const from = opt.from || 0, to = Math.min(ncols, opt.to || ncols);
+    const cw = opt.colWidth || 17, H = 150, top = 14, axis = 34, plot = H - top - axis;
+    const W = (to - from) * cw + 52;
+    let s = `<svg class="logo-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Sequence logo">`;
+    for (let g = 0; g <= maxBits; g++) {
+      const y = top + plot - (g / maxBits) * plot;
+      s += `<line class="grid" x1="44" x2="${W - 6}" y1="${y}" y2="${y}"/><text class="ax" x="38" y="${y + 3.5}" text-anchor="end">${g}</text>`;
+    }
+    s += `<text class="ax" x="12" y="${top + plot / 2}" text-anchor="middle" transform="rotate(-90 12 ${top + plot / 2})">bits</text>`;
+    for (let c = from; c < to; c++) {
+      const col = columns[c], x = 44 + (c - from) * cw;
+      let y = top + plot;
+      for (const { res, h } of col.stack) {
+        if (h < 0.02) continue;
+        const hp = (h / maxBits) * plot;
+        y -= hp;
+        s += `<text class="lg" x="${x + cw / 2}" y="${y + hp}" text-anchor="middle" fill="${Views.resColor(res, protein)}" style="font-size:${cw}px" transform="translate(0 0) scale(1 ${(hp / cw * 1.38).toFixed(4)})" transform-origin="${x + cw / 2}px ${y + hp}px">${esc(res)}</text>`;
+      }
+      if ((c + 1) % 10 === 0 || to - from <= 30) s += `<text class="ax" x="${x + cw / 2}" y="${H - 16}" text-anchor="middle">${c + 1}</text>`;
+    }
+    return s + '</svg>';
+  }
+
+  // ================= Line profile (hydropathy, charge, GC) =================
+  function profileSVG(values, opt = {}) {
+    const n = values.length; if (!n) return '<p class="note">Nothing to plot.</p>';
+    const W = Math.max(420, Math.min(opt.width || 900, 1400)), H = opt.height || 220;
+    const l = 48, r = 14, t = 14, b = 34, pw = W - l - r, ph = H - t - b;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of values) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (opt.min != null) lo = Math.min(lo, opt.min); if (opt.max != null) hi = Math.max(hi, opt.max);
+    if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+    const pad = (hi - lo) * 0.08; hi += pad; lo -= pad;
+    const X = i => l + (n === 1 ? pw / 2 : (i / (n - 1)) * pw);
+    const Y = v => t + ph - ((v - lo) / (hi - lo)) * ph;
+    const step = niceRound((hi - lo) / 4);
+    let s = `<svg class="prof-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(opt.label || 'Profile')}">`;
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) s += `<line class="grid" x1="${l}" x2="${W - r}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="ax" x="${l - 6}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end">${(+v.toFixed(2))}</text>`;
+    const zero = Math.max(lo, Math.min(hi, opt.zero ?? 0));
+    const stride = Math.max(1, Math.floor(n / (pw * 2)));
+    const pts = []; for (let i = 0; i < n; i += stride) pts.push(`${X(i).toFixed(1)},${Y(values[i]).toFixed(1)}`);
+    if (pts.length) pts.push(`${X(n - 1).toFixed(1)},${Y(values[n - 1]).toFixed(1)}`);
+    const zy = Y(zero).toFixed(1);
+    s += `<path class="pos" d="M${X(0).toFixed(1)},${zy} L${pts.join(' L')} L${X(n - 1).toFixed(1)},${zy} Z"/>`;
+    s += `<line class="zero" x1="${l}" x2="${W - r}" y1="${zy}" y2="${zy}"/>`;
+    s += `<polyline class="ln" points="${pts.join(' ')}"/>`;
+    const xs = niceRound(n / 7);
+    for (let i = 0; i <= n; i += xs) s += `<text class="ax" x="${X(Math.min(i, n - 1)).toFixed(1)}" y="${H - 12}" text-anchor="middle">${fmt(i || 1)}</text>`;
+    if (opt.label) s += `<text class="ax" x="${l}" y="${t - 3}">${esc(opt.label)}</text>`;
+    return s + '</svg>';
+  }
+
+  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
 })();

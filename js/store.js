@@ -103,6 +103,7 @@ const Store = (() => {
       s.gc = s.mol === 'Protein' ? null : Bio.gc(d.seqs.map(x => x.seq).join(''));
     } else if (d.type === 'tree') { s.n = Bio.leaves(Bio.parseNewick(d.newick)).length; s.mol = '—'; }
     else if (d.type === 'gel') { s.n = d.lanes.length; s.mol = 'DNA'; }
+    else if (d.type === 'dotplot') { s.n = 2; s.length = Math.max(d.a.seq.length, d.b.seq.length); s.mol = 'DNA'; }
     else if (d.type === 'search') { s.n = d.hits.length; s.mol = d.molType || 'DNA'; }
     Object.defineProperty(d, '_stats', { value: s, enumerable: false, configurable: true, writable: true });
     return s;
@@ -225,6 +226,37 @@ const Store = (() => {
       const name = `${clone((k % 4) + 1)} ${rev ? 'R' : 'F'}${Math.floor(k / 4) + 1}`;
       reads.push({ name, seq: s, strand: rev ? -1 : 1 });
       D({ type: 'sequence', name, seq: s, molType: 'DNA', topology: 'linear', annotations: [], readDirection: rev ? 'reverse' : 'forward', description: 'Sanger read' }, fReads, 5 * DAY + k * 30000);
+    }
+
+    // One read also carries a synthetic trace, so the chromatogram view has something to show.
+    const makeTrace = (seq, rng) => {
+      const spacing = 12, n = seq.length, samples = n * spacing + 40, order = 'GATC';
+      const traces = {}; for (const b of order) traces[b] = new Array(samples).fill(0);
+      const peaks = [], quality = [];
+      for (let i = 0; i < n; i++) {
+        const centre = 20 + i * spacing;
+        const decay = i < 22 ? i / 22 : i > n - 70 ? Math.max(0.12, (n - i) / 70) : 1;
+        const height = 420 + rng() * 520 * decay;
+        peaks.push(centre);
+        quality.push(Math.max(4, Math.round(Math.min(58, 12 + 46 * decay - rng() * 7))));
+        const main = seq[i];
+        for (const b of order) {
+          const amp = b === main ? height : height * 0.035 * rng();
+          for (let dd = -6; dd <= 6; dd++) {
+            const v = Math.round(amp * Math.exp(-(dd * dd) / 5.5));
+            const k = centre + dd;
+            if (k >= 0 && k < samples && v > traces[b][k]) traces[b][k] = v;
+          }
+        }
+      }
+      return { seq, peaks, quality, traces, order };
+    };
+    const traceRead = docs.find(x => x.readDirection === 'forward');
+    if (traceRead) {
+      const t = makeTrace(traceRead.seq, R);
+      traceRead.trace = t;
+      traceRead.description = 'Sanger read with chromatogram';
+      traceRead.traceTrim = Bio.trimByQuality(t.quality, 20, 10);
     }
 
     const refDoc = D({
