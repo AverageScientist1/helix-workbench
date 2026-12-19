@@ -1,0 +1,734 @@
+/* Helix Workbench — application shell */
+'use strict';
+const App = (() => {
+  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = Views.esc, fmt = Views.fmt;
+  const embedded = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+  const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } } };
+
+  const DEFAULT_VIEW = { colors: 'standard', graphs: true, annotations: true, consensus: true, highlight: 'consensus', complement: false, translation: false, frames: '0', wrap: false, numbers: false, editing: false };
+  const DEFAULT_ALIGN = { match: 5, mismatch: -4, gapOpen: -12, gapExtend: -2, minIdentity: 80, k: 12 };
+  const S = {
+    folderId: 'local', sel: [], anchor: null, sort: ls.get('helix-sort', { key: 'name', dir: 1 }), filter: '',
+    tabs: ls.get('helix-tabs', {}), view: { ...DEFAULT_VIEW, ...ls.get('helix-view', {}) }, align: { ...DEFAULT_ALIGN, ...ls.get('helix-align', {}) },
+    widths: ls.get('helix-widths', {}), layout: ls.get('helix-layout', {}), theme: ls.get('helix-theme', 'system'),
+    history: [], hpos: -1, findQuery: '', clipboardDocs: null,
+  };
+  const cmds = {};
+  let viewer = null, mapView = null, currentTab = null, viewKey = '';
+  const savePrefs = () => { ls.set('helix-view', { ...S.view, editing: false }); ls.set('helix-align', S.align); ls.set('helix-tabs', S.tabs); ls.set('helix-sort', S.sort); ls.set('helix-widths', S.widths); ls.set('helix-layout', S.layout); };
+
+  // ================= feedback =================
+  function toast(msg, err) { const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg; $('#toasts').append(t); setTimeout(() => t.remove(), err ? 6000 : 3200); }
+  function status(msg) { $('#statusText').textContent = msg; }
+  async function busy(label, fn) {
+    const b = document.createElement('div'); b.className = 'busy'; b.innerHTML = `<div>${esc(label)}…</div>`; document.body.append(b);
+    await new Promise(r => setTimeout(r, 30));
+    try { return await fn(); } catch (e) { console.error(e); toast(e.message || String(e), true); return null; } finally { b.remove(); }
+  }
+
+  // ================= dialogs =================
+  const F = {
+    text: (n, l, v = '', ph = '') => `<label class="fld"><span>${l}</span><input type="text" name="${n}" value="${esc(v)}" placeholder="${esc(ph)}"></label>`,
+    num: (n, l, v, a = {}) => `<label class="fld"><span>${l}</span><input type="number" name="${n}" value="${v}" ${a.min != null ? `min="${a.min}"` : ''} ${a.max != null ? `max="${a.max}"` : ''} step="${a.step ?? 1}"></label>`,
+    select: (n, l, opts, v) => `<label class="fld"><span>${l}</span><select name="${n}">${opts.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(lab)}</option>`; }).join('')}</select></label>`,
+    check: (n, l, c) => `<label class="fld check"><input type="checkbox" name="${n}" ${c ? 'checked' : ''}><span>${l}</span></label>`,
+    area: (n, l, v = '', ph = '') => `<label class="fld"><span>${l}</span><textarea name="${n}" placeholder="${esc(ph)}" spellcheck="false">${esc(v)}</textarea></label>`,
+    row: (...f) => `<div class="fld-row">${f.join('')}</div>`,
+    note: t => `<p class="note">${t}</p>`,
+  };
+  function vals(root) {
+    const o = {};
+    $$('[name]', root).forEach(el => { if (el.type === 'checkbox') { if (el.closest('.enz-grid')) { (o[el.name] = o[el.name] || []); if (el.checked) o[el.name].push(el.value); } else o[el.name] = el.checked; } else if (el.type === 'number') o[el.name] = el.value === '' ? null : Number(el.value); else o[el.name] = el.value; });
+    return o;
+  }
+  function dialog({ title, body, wide, buttons = [{ label: 'Close', primary: true }], onOpen }) {
+    const bd = document.createElement('div'); bd.className = 'backdrop';
+    bd.innerHTML = `<div class="dlg${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><h2>${esc(title)}</h2><button class="x" type="button" aria-label="Close">×</button></header><form class="body" onsubmit="return false"></form><footer></footer></div>`;
+    const form = $('.body', bd); if (typeof body === 'string') form.innerHTML = body; else if (body) form.append(body);
+    const close = () => { bd.remove(); document.removeEventListener('keydown', key, true); };
+    const api = { el: bd, form, close, vals: () => vals(form) };
+    buttons.forEach(b => {
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : ''); btn.textContent = b.label;
+      btn.onclick = async () => { if (!b.action) return close(); const r = await b.action(api); if (r !== false) close(); };
+      $('footer', bd).append(btn); if (b.primary) api.primary = btn;
+    });
+    if (!buttons.length) $('footer', bd).remove();
+    $('.x', bd).onclick = close;
+    bd.addEventListener('mousedown', e => { if (e.target === bd) close(); });
+    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } else if (e.key === 'Enter' && !e.shiftKey && e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'BUTTON' && api.primary) { e.preventDefault(); e.stopPropagation(); api.primary.click(); } };
+    document.addEventListener('keydown', key, true);
+    $('#modalRoot').append(bd);
+    setTimeout(() => { const f = $('input:not([type=checkbox]),textarea,select', form); (f || api.primary)?.focus(); if (f?.select) f.select(); }, 20);
+    onOpen?.(api);
+    return api;
+  }
+  function confirmDlg(title, msg, okLabel = 'OK', danger) { return new Promise(res => dialog({ title, body: `<p>${msg}</p>`, buttons: [{ label: 'Cancel', action: () => res(false) }, { label: okLabel, primary: !danger, danger, action: () => res(true) }] })); }
+  function showText(title, text, filename) {
+    const canDownload = !embedded;
+    dialog({
+      title, wide: true,
+      body: `<pre class="textview" style="max-height:52vh">${esc(text)}</pre>${canDownload ? '' : F.note('Copy the text into a file, or run Helix Workbench locally (open index.html) to save files directly.')}`,
+      buttons: [{ label: 'Copy', action: () => { copyText(text); return false; } }, ...(canDownload ? [{ label: 'Download', action: () => { download(filename, text); return false; } }] : []), { label: 'Close', primary: true }],
+    });
+  }
+  function copyText(t) {
+    const fallback = () => { const ta = document.createElement('textarea'); ta.value = t; document.body.append(ta); ta.select(); try { document.execCommand('copy'); toast('Copied to clipboard'); } catch (e) { toast('Select the text and copy it manually', true); } ta.remove(); };
+    try { navigator.clipboard.writeText(t).then(() => toast(`Copied ${t.length.toLocaleString()} characters`), fallback); } catch (e) { fallback(); }
+  }
+  function download(name, text, type = 'text/plain') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+
+  // ================= menus =================
+  let openMenu = null;
+  function closeMenus() { $('#menuLayer').innerHTML = ''; $$('.menu-btn.open').forEach(b => b.classList.remove('open')); openMenu = null; }
+  function itemEnabled(it) { if (it.cmd) { const c = cmds[it.cmd]; return c && (!c.enabled || c.enabled()); } return it.enabled ? it.enabled() : true; }
+  function renderMenu(items, x, y, level = 0) {
+    const m = document.createElement('div'); m.className = 'menu'; m.setAttribute('role', 'menu');
+    for (const it of items) {
+      if (it === '-') { m.insertAdjacentHTML('beforeend', '<div class="msep"></div>'); continue; }
+      const c = it.cmd ? cmds[it.cmd] : null; const label = it.label || c?.label || it.cmd; const en = itemEnabled(it);
+      const check = it.checked ? (it.checked() ? '✓' : '') : (c?.checked ? (c.checked() ? '✓' : '') : '');
+      const row = document.createElement('div'); row.className = 'mi' + (en ? '' : ' dis'); row.setAttribute('role', 'menuitem');
+      row.innerHTML = `<span class="ic">${check}</span><span>${esc(typeof label === 'function' ? label() : label)}</span><span class="sc">${esc(c?.key || it.key || '')}</span><span class="ar">${it.sub ? '▶' : ''}</span>`;
+      if (it.sub) row.addEventListener('mouseenter', () => { $$('.menu', $('#menuLayer')).slice(level + 1).forEach(x => x.remove()); $$('.mi.hot', m).forEach(x => x.classList.remove('hot')); row.classList.add('hot'); const r = row.getBoundingClientRect(); renderMenu(typeof it.sub === 'function' ? it.sub() : it.sub, r.right - 2, r.top - 4, level + 1); });
+      else {
+        row.addEventListener('mouseenter', () => { $$('.menu', $('#menuLayer')).slice(level + 1).forEach(x => x.remove()); $$('.mi.hot', m).forEach(x => x.classList.remove('hot')); });
+        row.addEventListener('click', () => { if (!en) return; closeMenus(); if (it.cmd) run(it.cmd); else it.run?.(); });
+      }
+      m.append(row);
+    }
+    $('#menuLayer').append(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
+    m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    return m;
+  }
+  function contextMenu(ev, items) { ev.preventDefault(); closeMenus(); renderMenu(items, ev.clientX, ev.clientY); openMenu = 'ctx'; }
+  document.addEventListener('mousedown', e => { if (openMenu && !e.target.closest('.menu') && !e.target.closest('.menu-btn') && !e.target.closest('[data-menu-anchor]')) closeMenus(); });
+  function dropdown(anchor, items) { closeMenus(); const r = anchor.getBoundingClientRect(); renderMenu(items, r.left, r.bottom + 2); openMenu = 'drop'; }
+
+  const MENUS = () => ({
+    File: [{ label: 'New', sub: [{ cmd: 'newFolder' }, { cmd: 'newSequence' }, { cmd: 'groupList', label: 'Sequence List from Selection' }] }, { cmd: 'renameFolder' }, { cmd: 'folderColor' }, { cmd: 'moveFolder' }, '-',
+      { cmd: 'deleteDocs' }, { cmd: 'eraseDocs' }, { cmd: 'restoreDocs' }, { cmd: 'emptyTrash' }, '-', { cmd: 'save' }, { cmd: 'saveAs' }, '-', { cmd: 'backup' }, { cmd: 'restoreBackup' }, '-',
+      { label: 'Import', sub: [{ cmd: 'importFile' }, { cmd: 'importPaste' }, '-', { cmd: 'resetDemo' }] }, { label: 'Export', sub: [{ cmd: 'exportFasta' }, { cmd: 'exportGenBank' }, { cmd: 'exportNewick' }, { cmd: 'exportCsv' }] }, '-', { cmd: 'saveImage' }],
+    Edit: [{ cmd: 'undo' }, { cmd: 'redo' }, '-', { cmd: 'cut' }, { cmd: 'copy' }, { cmd: 'paste' }, { cmd: 'pasteRC' }, { cmd: 'deleteSel' }, { cmd: 'selectAll' }, '-', { cmd: 'markRead' }, { cmd: 'markUnread' }, { cmd: 'docColor' }, '-',
+      { cmd: 'find' }, { cmd: 'findPrev' }, { cmd: 'findNext' }, '-', { cmd: 'findDuplicates' }, { cmd: 'batchRename' }, { cmd: 'nextAnnotation' }, { cmd: 'gotoBase' }],
+    View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
+      { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
+    Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
+      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }] }, '-', { cmd: 'simSearch' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
+      { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
+    Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, '-', { cmd: 'setReadDir' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
+    'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
+    Help: [{ cmd: 'shortcuts' }, { cmd: 'guide' }, '-', { cmd: 'about' }],
+  });
+  function buildMenubar() {
+    const nav = $('#menus'); nav.innerHTML = '';
+    for (const name of Object.keys(MENUS())) {
+      const b = document.createElement('button'); b.className = 'menu-btn'; b.type = 'button'; b.textContent = name;
+      const open = () => { closeMenus(); b.classList.add('open'); const r = b.getBoundingClientRect(); renderMenu(MENUS()[name], r.left, r.bottom + 1); openMenu = name; };
+      b.addEventListener('mousedown', e => { e.preventDefault(); if (openMenu === name) closeMenus(); else open(); });
+      b.addEventListener('mouseenter', () => { if (openMenu && openMenu !== name && openMenu !== 'ctx' && openMenu !== 'drop') open(); });
+      nav.append(b);
+    }
+  }
+
+  // ================= toolbar =================
+  function buildToolbar() {
+    const T = [['back', 'i-back', 'Back'], ['forward', 'i-fwd', 'Forward'], '|', ['importFile', 'i-import', 'Import'], ['simSearch', 'i-search', 'Search DB'], ['@workflows', 'i-flow', 'Workflows'], '|',
+      ['@align', 'i-align', 'Align/Assemble'], ['tree', 'i-tree', 'Tree'], ['@primers', 'i-primer', 'Primers'], ['@cloning', 'i-clone', 'Cloning'], '|', ['backup', 'i-backup', 'Back Up'], ['shortcuts', 'i-help', 'Help']];
+    const tb = $('#toolbar'); tb.innerHTML = '';
+    for (const t of T) {
+      if (t === '|') { tb.insertAdjacentHTML('beforeend', '<div class="tb-sep"></div>'); continue; }
+      const [id, icon, label] = t, b = document.createElement('button'); b.type = 'button'; b.className = 'tb-btn'; b.dataset.cmd = id; b.title = cmds[id]?.label || label;
+      b.innerHTML = `<svg><use href="#${icon}"/></svg><span class="lbl">${label}${id.startsWith('@') ? ' <span class="caret">▼</span>' : ''}</span>`;
+      if (id.startsWith('@')) { b.dataset.menuAnchor = '1'; b.onclick = () => dropdown(b, DROPS[id]()); } else b.onclick = () => run(id);
+      tb.append(b);
+    }
+    tb.insertAdjacentHTML('beforeend', '<div class="tb-search"><input id="filterBox" type="search" placeholder="Filter documents" aria-label="Filter documents"></div>');
+    $('#filterBox').addEventListener('input', e => { S.filter = e.target.value.trim().toLowerCase(); renderTable(); });
+  }
+  const DROPS = {
+    '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
+    '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }],
+    '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
+    '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }],
+  };
+  function refreshToolbar() { $$('#toolbar [data-cmd]').forEach(b => { const c = cmds[b.dataset.cmd]; if (c) b.disabled = c.enabled ? !c.enabled() : false; }); }
+
+  // ================= theme =================
+  function setTheme(t) {
+    S.theme = t; ls.set('helix-theme', t);
+    const root = document.documentElement;
+    if (t === 'system') root.removeAttribute('data-theme'); else root.setAttribute('data-theme', t);
+    const icon = t === 'dark' ? 'i-moon' : t === 'light' ? 'i-sun' : 'i-auto';
+    $('#themeBtn use').setAttribute('href', '#' + icon); $('#themeLabel').textContent = t[0].toUpperCase() + t.slice(1); $('#themeBtn').title = `Theme: ${t} (click to change)`;
+    themeChanged();
+  }
+  function themeChanged() { requestAnimationFrame(() => { Views.refreshColors(); viewer?.resize(); mapView?.draw(); }); }
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', themeChanged);
+  new MutationObserver(themeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+
+  // ================= selection helpers =================
+  const selDocs = () => S.sel.map(id => Store.doc(id)).filter(Boolean);
+  const curDoc = () => (S.sel.length === 1 ? Store.doc(S.sel[0]) : null);
+  const curSeqDoc = () => { const d = curDoc(); return d && d.type === 'sequence' ? d : null; };
+  const targetFolder = () => (S.folderId === 'trash' || !Store.folder(S.folderId) ? 'local' : S.folderId);
+  function seqRecords(docs = selDocs()) {
+    const out = [];
+    for (const d of docs) {
+      if (d.type === 'sequence') out.push({ name: d.name, seq: Bio.ungap(d.seq), molType: d.molType, docId: d.id, annotations: d.annotations || [], topology: d.topology });
+      else if (d.type === 'list') d.seqs.forEach((s, i) => out.push({ name: s.name, seq: Bio.ungap(s.seq), molType: s.molType || 'DNA', docId: d.id, rowIndex: i, annotations: s.annotations || [] }));
+      else if (d.type === 'alignment') d.rows.forEach((r, i) => out.push({ name: r.name, seq: Bio.ungap(r.seq), molType: d.molType || 'DNA', docId: d.id, rowIndex: i, annotations: r.annotations || [] }));
+    }
+    return out;
+  }
+  function select(ids, opts = {}) {
+    S.sel = ids.filter(id => Store.doc(id)); if (!opts.keepAnchor) S.anchor = S.sel[0] || null;
+    if (!opts.noHistory) pushHistory();
+    renderTable(); renderViewer(); refreshToolbar();
+  }
+  function openFolder(fid, opts = {}) {
+    if (!Store.folder(fid)) fid = 'local';
+    S.folderId = fid; if (!opts.keepSel) S.sel = []; renderTree(); renderTable(); renderViewer(); refreshToolbar(); if (!opts.noHistory) pushHistory();
+    document.body.classList.remove('show-sources');
+  }
+  function pushHistory() {
+    const h = { f: S.folderId, s: [...S.sel] }, last = S.history[S.hpos];
+    if (last && last.f === h.f && last.s.join() === h.s.join()) return;
+    S.history = S.history.slice(0, S.hpos + 1); S.history.push(h); if (S.history.length > 100) S.history.shift(); S.hpos = S.history.length - 1; refreshToolbar();
+  }
+  function goHistory(d) { const h = S.history[S.hpos + d]; if (!h) return; S.hpos += d; S.folderId = Store.folder(h.f) ? h.f : 'local'; S.sel = h.s.filter(id => Store.doc(id)); renderTree(); renderTable(); renderViewer(); refreshToolbar(); }
+  function afterChange(newSel) { if (newSel) S.sel = newSel; S.sel = S.sel.filter(id => Store.doc(id)); renderTree(); renderTable(); renderViewer(); refreshToolbar(); updateDbInfo(); }
+  function addDocs(list, folderId = targetFolder(), selectNew = true) { const ds = list.map(d => Store.addDoc(d, folderId)); Store.commit(); if (selectNew) { if (S.folderId !== folderId) S.folderId = folderId; afterChange(ds.map(d => d.id)); pushHistory(); } return ds; }
+
+  // ================= source tree =================
+  function renderTree() {
+    const el = $('#tree'); const rows = [];
+    const node = (f, depth) => {
+      const kids = Store.childFolders(f.id); const n = Store.countIn(f.id), u = Store.unreadIn(f.id);
+      const icon = f.id === 'trash' ? 'i-trash' : f.id === 'local' ? 'i-db' : 'i-folder';
+      rows.push(`<div class="tn${S.folderId === f.id ? ' sel' : ''}${u ? ' unread' : ''}" role="treeitem" aria-selected="${S.folderId === f.id}" data-fid="${f.id}" style="padding-left:${4 + depth * 14}px" draggable="${!f.system}">
+        <span class="tw" data-toggle="${f.id}">${kids.length ? (f.expanded ? '▼' : '▶') : ''}</span><svg${f.color ? ` style="--folder-fill:${f.color}"` : ''}><use href="#${icon}"/></svg><span class="nm">${esc(f.name)}</span><span class="ct">(${n}${u ? `, ${u} unread` : ''})</span></div>`);
+      if (f.expanded) kids.forEach(k => node(k, depth + 1));
+    };
+    node(Store.folder('local'), 0); node(Store.folder('trash'), 0);
+    el.innerHTML = rows.join('');
+  }
+  function bindTree() {
+    const el = $('#tree');
+    el.addEventListener('click', e => {
+      const tg = e.target.closest('[data-toggle]'); if (tg && tg.textContent) { const f = Store.folder(tg.dataset.toggle); f.expanded = !f.expanded; Store.save(); renderTree(); return; }
+      const n = e.target.closest('.tn'); if (n) openFolder(n.dataset.fid);
+    });
+    el.addEventListener('dblclick', e => { const n = e.target.closest('.tn'); if (n && !Store.folder(n.dataset.fid).system) renameFolderInline(n.dataset.fid); });
+    el.addEventListener('contextmenu', e => {
+      const n = e.target.closest('.tn'); if (!n) return; const fid = n.dataset.fid; if (S.folderId !== fid) openFolder(fid);
+      if (fid === 'trash') return contextMenu(e, [{ cmd: 'restoreDocs' }, { cmd: 'emptyTrash' }]);
+      contextMenu(e, [{ cmd: 'newFolder', label: 'New Subfolder…' }, { cmd: 'newSequence' }, { cmd: 'importFile' }, '-', { cmd: 'renameFolder' }, { cmd: 'folderColor' }, { cmd: 'moveFolder' }, '-', { label: 'Delete Folder…', enabled: () => fid !== 'local', run: () => deleteFolder(fid) }]);
+    });
+    el.addEventListener('keydown', e => {
+      const vis = $$('.tn', el), i = vis.findIndex(n => n.dataset.fid === S.folderId);
+      if (e.key === 'ArrowDown' && vis[i + 1]) { e.preventDefault(); openFolder(vis[i + 1].dataset.fid); }
+      else if (e.key === 'ArrowUp' && vis[i - 1]) { e.preventDefault(); openFolder(vis[i - 1].dataset.fid); }
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const f = Store.folder(S.folderId); f.expanded = e.key === 'ArrowRight'; renderTree(); }
+      else if (e.key === 'F2') { e.preventDefault(); renameFolderInline(S.folderId); }
+    });
+    // drag & drop: documents and folders onto folders
+    el.addEventListener('dragstart', e => { const n = e.target.closest('.tn'); if (n) e.dataTransfer.setData('text/x-helix-folder', n.dataset.fid); });
+    el.addEventListener('dragover', e => { const n = e.target.closest('.tn'); if (!n) return; const t = e.dataTransfer.types; if (t.includes('text/x-helix-docs') || t.includes('text/x-helix-folder')) { e.preventDefault(); $$('.tn.drop', el).forEach(x => x.classList.remove('drop')); n.classList.add('drop'); } });
+    el.addEventListener('dragleave', e => { e.target.closest?.('.tn')?.classList.remove('drop'); });
+    el.addEventListener('drop', e => {
+      const n = e.target.closest('.tn'); $$('.tn.drop', el).forEach(x => x.classList.remove('drop')); if (!n) return; e.preventDefault(); e.stopPropagation();
+      const fid = n.dataset.fid, docs = e.dataTransfer.getData('text/x-helix-docs'), fold = e.dataTransfer.getData('text/x-helix-folder');
+      if (docs) { const ids = JSON.parse(docs); Store.checkpoint('Move documents'); ids.forEach(id => { const d = Store.doc(id); if (d) { if (fid === 'trash') { d.prevFolder = d.folderId; } d.folderId = fid; } }); Store.commit(); toast(`Moved ${ids.length} document${ids.length > 1 ? 's' : ''} to ${Store.folder(fid).name}`); afterChange(); }
+      else if (fold && fold !== fid && fid !== 'trash' && !Store.descendantIds(fold).includes(fid)) { Store.checkpoint('Move folder'); Store.folder(fold).parentId = fid; Store.commit(); renderTree(); }
+    });
+  }
+  function renameFolderInline(fid) {
+    const f = Store.folder(fid); if (!f || f.system) return;
+    const n = $(`.tn[data-fid="${fid}"] .nm`); if (!n) return;
+    n.innerHTML = `<input class="rename" value="${esc(f.name)}">`; const inp = $('input', n); inp.focus(); inp.select();
+    const done = ok => { if (ok && inp.value.trim() && inp.value.trim() !== f.name) { Store.checkpoint('Rename folder'); f.name = inp.value.trim(); Store.commit(); } renderTree(); renderTable(); };
+    inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+    inp.onblur = () => done(true);
+  }
+  async function deleteFolder(fid) {
+    const f = Store.folder(fid); const n = Store.countIn(fid, true);
+    if (!(await confirmDlg('Delete folder', `Delete <b>${esc(f.name)}</b> and its subfolders? ${n ? `${n} document${n > 1 ? 's' : ''} will move to Deleted Items.` : ''}`, 'Delete', true))) return;
+    Store.checkpoint('Delete folder'); Store.removeFolder(fid); Store.commit(); openFolder(f.parentId || 'local');
+  }
+
+  // ================= document table =================
+  const pct = v => (v == null ? '–' : (v * 100).toFixed(1) + '%');
+  const COLS = [
+    { k: 'icon', l: '', w: 28, v: () => 0, r: d => `<svg><use href="#${docIcon(d)}"/></svg>`, nosort: true },
+    { k: 'name', l: 'Name', w: 250, v: d => d.name.toLowerCase(), r: d => `${d.color ? `<span class="swatch" style="background:${esc(d.color)}"></span>` : ''}${esc(d.name)}` },
+    { k: 'description', l: 'Description', w: 230, v: d => (d.description || '').toLowerCase(), r: d => esc(d.description || '–') },
+    { k: 'modified', l: 'Modified', w: 140, v: d => d.modified, r: d => esc(new Date(d.modified).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })) },
+    { k: 'organism', l: 'Organism', w: 110, v: d => d.organism || '', r: d => esc(d.organism || '–') },
+    { k: 'length', l: 'Sequence Length', w: 105, num: true, v: d => Store.stats(d).length, r: d => { const s = Store.stats(d); return s.length ? fmt(s.length) : '–'; } },
+    { k: 'gc', l: '%GC', w: 60, num: true, v: d => Store.stats(d).gc ?? -1, r: d => pct(Store.stats(d).gc) },
+    { k: 'topology', l: 'Topology', w: 72, v: d => d.topology || '', r: d => esc(d.type === 'sequence' && d.molType !== 'Protein' ? d.topology || 'linear' : '–') },
+    { k: 'nseq', l: '# Sequences', w: 86, num: true, v: d => Store.stats(d).n, r: d => (d.type === 'sequence' ? '–' : fmt(Store.stats(d).n)) },
+    { k: 'mol', l: 'Molecule Type', w: 94, v: d => Store.stats(d).mol, r: d => esc(Store.stats(d).mol) },
+    { k: 'pairwise', l: '% Pairwise Identity', w: 120, num: true, v: d => Store.stats(d).pairwise ?? -1, r: d => pct(Store.stats(d).pairwise) },
+    { k: 'identical', l: '% Identical Sites', w: 112, num: true, v: d => Store.stats(d).identical ?? -1, r: d => pct(Store.stats(d).identical) },
+    { k: 'max', l: 'Max Seq Length', w: 98, num: true, v: d => Store.stats(d).max ?? -1, r: d => (Store.stats(d).max == null ? '–' : fmt(Store.stats(d).max)) },
+    { k: 'min', l: 'Min Seq Length', w: 98, num: true, v: d => Store.stats(d).min ?? -1, r: d => (Store.stats(d).min == null ? '–' : fmt(Store.stats(d).min)) },
+    { k: 'code', l: 'Genetic Code', w: 90, v: () => 0, r: d => (d.molType === 'Protein' || d.type === 'tree' || d.type === 'gel' ? '–' : 'Standard') },
+    { k: 'kind', l: 'Document Type', w: 110, v: d => kindName(d), r: d => esc(kindName(d)) },
+  ];
+  function kindName(d) { return d.type === 'sequence' ? (d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type; }
+  function docIcon(d) { if (d.type === 'sequence') return d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search' }[d.type] || 'd-linear'; }
+  function tableDocs() {
+    let docs = Store.docsIn(S.folderId);
+    if (S.filter) docs = docs.filter(d => (d.name + ' ' + (d.description || '') + ' ' + (d.organism || '')).toLowerCase().includes(S.filter));
+    const col = COLS.find(c => c.k === S.sort.key) || COLS[1];
+    return docs.slice().sort((a, b) => { const x = col.v(a), y = col.v(b); return (x < y ? -1 : x > y ? 1 : a.name.localeCompare(b.name, undefined, { numeric: true })) * S.sort.dir; });
+  }
+  function renderTable() {
+    const el = $('#docTable'), docs = tableDocs(); const sel = new Set(S.sel);
+    const f = Store.folder(S.folderId);
+    const head = COLS.map(c => `<th data-k="${c.k}" style="width:${S.widths[c.k] || c.w}px" class="${S.sort.key === c.k ? 'sorted' : ''}" data-dir="${S.sort.dir > 0 ? '▲' : '▼'}" title="${esc(c.l)}">${esc(c.l)}<span class="rs" data-rs="${c.k}"></span></th>`).join('');
+    let body = docs.map(d => `<tr data-id="${d.id}" class="${sel.has(d.id) ? 'sel' : ''}${d.unread ? ' unread' : ''}" draggable="true" aria-selected="${sel.has(d.id)}">${COLS.map(c => `<td class="c-${c.k}${c.num ? ' num' : ''}">${c.r(d)}</td>`).join('')}</tr>`).join('');
+    const emptyMsg = !Store.docsIn(S.folderId).length ? (S.folderId === 'trash' ? 'Deleted Items is empty.' : `<b>${esc(f?.name)}</b> has no documents yet.<br>Import FASTA, GenBank or FASTQ files (<span class="kbd">Ctrl O</span>), paste a sequence (<span class="kbd">Ctrl V</span>), drag files here, or create a <a href="#" data-act="newSequence">new sequence</a>.`) : 'No documents match the filter.';
+    el.innerHTML = `<div class="dt-bar"><span class="path">${esc(Store.folderPath(S.folderId))}</span><span class="grow"></span><span>${S.sel.length} of ${fmt(docs.length)} selected</span></div><div class="dt-scroll">${docs.length ? `<table class="dt"><colgroup>${COLS.map(c => `<col style="width:${S.widths[c.k] || c.w}px">`).join('')}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="dt-empty">${emptyMsg}</div>`}</div>`;
+    const selRow = $('tr.sel', el); if (selRow && renderTable.scrollToSel) { selRow.scrollIntoView({ block: 'nearest' }); renderTable.scrollToSel = false; }
+  }
+  function bindTable() {
+    const el = $('#docTable');
+    el.addEventListener('mousedown', e => {
+      const rs = e.target.closest('[data-rs]');
+      if (rs) {
+        e.preventDefault(); e.stopPropagation(); const k = rs.dataset.rs, th = rs.parentElement, x0 = e.clientX, w0 = th.offsetWidth;
+        const mv = ev => { S.widths[k] = Math.max(24, w0 + ev.clientX - x0); const i = COLS.findIndex(c => c.k === k); $$('col', el)[i].style.width = S.widths[k] + 'px'; th.style.width = S.widths[k] + 'px'; };
+        const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); savePrefs(); el._skipSort = true; setTimeout(() => { el._skipSort = false; }, 50); };
+        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up); return;
+      }
+    });
+    el.addEventListener('click', e => {
+      const a = e.target.closest('[data-act]'); if (a) { e.preventDefault(); run(a.dataset.act); return; }
+      const th = e.target.closest('th'); if (th) { if (el._skipSort) return; const k = th.dataset.k; if (COLS.find(c => c.k === k)?.nosort) return; S.sort = { key: k, dir: S.sort.key === k ? -S.sort.dir : 1 }; savePrefs(); renderTable(); return; }
+      const tr = e.target.closest('tr[data-id]'); if (!tr) { if (e.target.closest('.dt-scroll') && !e.target.closest('table')) select([]); return; }
+      const id = tr.dataset.id, docs = tableDocs().map(d => d.id);
+      if (e.shiftKey && S.anchor) { const a = docs.indexOf(S.anchor), b = docs.indexOf(id); select(docs.slice(Math.min(a, b), Math.max(a, b) + 1), { keepAnchor: true }); }
+      else if (e.ctrlKey || e.metaKey) { const s = new Set(S.sel); s.has(id) ? s.delete(id) : s.add(id); S.anchor = id; select(docs.filter(x => s.has(x)), { keepAnchor: true }); }
+      else { S.anchor = id; select([id], { keepAnchor: true }); }
+    });
+    el.addEventListener('dblclick', e => { const td = e.target.closest('td.c-name'); if (td) renameDocInline(td.parentElement.dataset.id); });
+    el.addEventListener('contextmenu', e => {
+      const tr = e.target.closest('tr[data-id]'); if (tr && !S.sel.includes(tr.dataset.id)) { S.anchor = tr.dataset.id; select([tr.dataset.id]); }
+      const moveTo = () => { const out = []; const walk = (fid, depth) => { const f = Store.folder(fid); out.push({ label: ' '.repeat(depth) + f.name, run: () => moveDocsTo(fid), enabled: () => fid !== S.folderId }); Store.childFolders(fid).forEach(c => walk(c.id, depth + 1)); }; walk('local', 0); return out; };
+      contextMenu(e, S.folderId === 'trash' ? [{ cmd: 'restoreDocs' }, { cmd: 'eraseDocs' }, { cmd: 'emptyTrash' }] : [{ label: 'Rename', key: 'F2', enabled: () => S.sel.length === 1, run: () => renameDocInline(S.sel[0]) }, { cmd: 'saveAs', label: 'Duplicate' }, { label: 'Move to', sub: moveTo, enabled: () => S.sel.length > 0 }, '-', { cmd: 'markRead' }, { cmd: 'markUnread' }, { cmd: 'docColor' }, '-', { cmd: 'exportFasta' }, { cmd: 'exportGenBank' }, '-', { cmd: 'mapToRef' }, { cmd: 'msa' }, { cmd: 'groupList' }, '-', { cmd: 'deleteDocs' }]);
+    });
+    el.addEventListener('dragstart', e => { const tr = e.target.closest('tr[data-id]'); if (!tr) return; const ids = S.sel.includes(tr.dataset.id) ? S.sel : [tr.dataset.id]; e.dataTransfer.setData('text/x-helix-docs', JSON.stringify(ids)); e.dataTransfer.effectAllowed = 'move'; });
+    el.addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT') return;
+      const docs = tableDocs().map(d => d.id); let i = docs.indexOf(S.sel[S.sel.length - 1]);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault(); i = Math.max(0, Math.min(docs.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+        if (e.shiftKey && S.anchor) { const a = docs.indexOf(S.anchor); select(docs.slice(Math.min(a, i), Math.max(a, i) + 1), { keepAnchor: true }); } else { S.anchor = docs[i]; select([docs[i]], { keepAnchor: true }); }
+        renderTable.scrollToSel = true; renderTable();
+      } else if (e.key === 'Enter') { viewer?.sc.focus(); }
+      else if (e.key === 'F2') { e.preventDefault(); if (S.sel.length === 1) renameDocInline(S.sel[0]); }
+    });
+  }
+  function renameDocInline(id) {
+    const d = Store.doc(id); const td = $(`#docTable tr[data-id="${id}"] td.c-name`); if (!d || !td) return;
+    td.innerHTML = `<input class="rename" value="${esc(d.name)}">`; const inp = $('input', td); inp.focus(); inp.select();
+    let finished = false;
+    const done = ok => { if (finished) return; finished = true; if (ok && inp.value.trim() && inp.value.trim() !== d.name) { Store.checkpoint('Rename document'); d.name = inp.value.trim(); Store.touch(d); Store.commit(); } renderTable(); renderViewer(true); };
+    inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+    inp.onblur = () => done(true);
+  }
+  function moveDocsTo(fid) { Store.checkpoint('Move documents'); selDocs().forEach(d => { d.folderId = fid; }); Store.commit(); toast(`Moved to ${Store.folder(fid).name}`); afterChange([]); }
+
+  // ================= viewer =================
+  function tabsFor(d) {
+    if (!d) return [];
+    if (d.type === 'sequence') return d.molType === 'Protein' ? ['Sequence View', 'Annotations', 'Text View', 'Info'] : [...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Text View', 'Info'];
+    if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', 'Annotations', 'Lengths Graph', 'Distances', 'Text View', 'Info'];
+    if (d.type === 'list') return ['Sequence View', 'Lengths Graph', 'Text View', 'Info'];
+    if (d.type === 'tree') return ['Tree View', 'Text View', 'Info'];
+    if (d.type === 'gel') return ['Virtual Gel', 'Info'];
+    if (d.type === 'search') return ['Hits', 'Info'];
+    return ['Info'];
+  }
+  const typeKey = d => d.type + (d.type === 'sequence' ? (d.molType === 'Protein' ? '-p' : d.topology === 'circular' ? '-c' : '') : '');
+  let readTimer = null;
+  function renderViewer(keep) {
+    const docs = selDocs(), d = docs.length === 1 ? docs[0] : null;
+    const tabs = d ? tabsFor(d) : docs.length > 1 ? ['Lengths Graph', 'Virtual Gel', 'Summary'] : [];
+    let tab = d ? S.tabs[typeKey(d)] : S.tabs.multi; if (!tabs.includes(tab)) tab = tabs[0];
+    const key = (d ? d.id : docs.map(x => x.id).join(',')) + '|' + tab;
+    $('#viewTabs').innerHTML = tabs.map(t => `<button class="vtab${t === tab ? ' on' : ''}" role="tab" aria-selected="${t === tab}" data-tab="${esc(t)}" type="button">${esc(t)}</button>`).join('');
+    clearTimeout(readTimer); if (d?.unread) readTimer = setTimeout(() => { d.unread = false; Store.save(); renderTree(); const tr = $(`#docTable tr[data-id="${d.id}"]`); tr?.classList.remove('unread'); }, 900);
+    if (keep && key === viewKey && viewer && (tab === 'Sequence View' || tab === 'Contig View' || tab === 'Alignment View')) { viewer.setDoc(d, true); renderViewToolbar(d, tab); renderOptions(d, tab); return; }
+    if (keep && key === viewKey && mapView && tab === 'Map') { mapView.setDoc(d); return; }
+    viewKey = key; currentTab = tab;
+    viewer?.destroy(); viewer = null; mapView?.destroy(); mapView = null;
+    const main = $('#viewMain'); main.innerHTML = '';
+    renderViewToolbar(d, tab); renderOptions(d, tab);
+    if (!docs.length) {
+      main.innerHTML = `<div class="empty-view"><div><h3>${Store.docsIn(S.folderId).length ? 'No document selected' : 'Nothing here yet'}</h3>Select a document above to view it. Ctrl-click or Shift-click to select several,<br>then use Align/Assemble, Tree, Cloning or Workflows on them.<div class="kbd-row"><span><span class="kbd">Ctrl O</span> import</span><span><span class="kbd">Ctrl V</span> paste sequence</span><span><span class="kbd">Ctrl F</span> find</span><span><span class="kbd">?</span> shortcuts</span></div></div></div>`;
+      status(`${fmt(Store.docsIn(S.folderId).length)} documents in ${Store.folder(S.folderId)?.name}`); return;
+    }
+    if (!d) return renderMulti(docs, tab, main);
+    status(`${d.name} — ${kindName(d)}${Store.stats(d).length ? ', ' + fmt(Store.stats(d).length) + (d.molType === 'Protein' ? ' aa' : d.type === 'alignment' ? ' columns' : ' bp') : ''}`);
+    if (tab === 'Sequence View' || tab === 'Contig View' || tab === 'Alignment View') {
+      viewer = new Views.SeqViewer(main, {
+        prefs: () => S.view,
+        onSelect: info => selectionStatus(info),
+        onZoom: p => { const z = $('#zoomPct'); if (z) z.textContent = p + '%'; },
+        onHover: (col, t) => hoverStatus(col, t),
+        onAnnotationEdit: (row, a) => editAnnotationDlg(row, a),
+        onAnnotationSelect: (row, a) => status(`${a.name} (${a.type}) ${fmt(a.start + 1)}–${fmt(a.end)}, ${fmt(a.end - a.start)} bp${a.strand < 0 ? ', reverse' : ''}`),
+        onContext: (ev, h) => viewerContext(ev, h),
+      });
+      viewer.setDoc(d);
+      viewer.sc.addEventListener('keydown', viewerKey);
+      renderViewToolbar(d, tab); renderOptions(d, tab);
+    } else if (tab === 'Map') {
+      mapView = new Views.MapView(main, { onAnnotationSelect: a => { S.tabs[typeKey(d)] = 'Sequence View'; renderViewer(); setTimeout(() => { const r = viewer?.m.rows[0]; if (r) { viewer.selAnn = { a, row: r }; viewer.selectRange(0, a.start, a.end); } }, 30); } });
+      mapView.setDoc(d);
+    } else {
+      const pane = document.createElement('div'); pane.className = 'pane-scroll'; main.append(pane);
+      VIEWS[tab]?.(d, pane);
+    }
+  }
+  function renderMulti(docs, tab, main) {
+    const pane = document.createElement('div'); pane.className = 'pane-scroll'; main.append(pane);
+    status(`${docs.length} documents selected`);
+    const recs = seqRecords(docs).filter(r => r.molType !== 'Protein');
+    if (tab === 'Lengths Graph') pane.innerHTML = `<div class="section-h">Sequence lengths (${recs.length} sequences)</div><div style="overflow-x:auto">${Views.lengthsSVG(seqRecords(docs).map(r => ({ name: r.name, length: r.seq.length })))}</div>`;
+    else if (tab === 'Virtual Gel') {
+      pane.innerHTML = `<div class="section-h">Undigested DNA</div><p class="note">Linear molecules run at their length; circular plasmids are shown at their full length (supercoiling not modelled). Use Cloning → Restriction Digest to cut.</p><div style="overflow-x:auto">${Views.gelSVG(recs.slice(0, 14).map(r => ({ name: r.name, sizes: [r.seq.length] })))}</div>`;
+    } else {
+      const total = recs.reduce((s, r) => s + r.seq.length, 0);
+      pane.innerHTML = `<div class="section-h">Selection summary</div><dl class="info-grid"><dt>Documents</dt><dd>${docs.length}</dd><dt>Sequences</dt><dd>${fmt(seqRecords(docs).length)}</dd><dt>Total residues</dt><dd>${fmt(total)}</dd><dt>Mean length</dt><dd>${recs.length ? fmt(Math.round(total / recs.length)) : '–'}</dd><dt>Combined GC</dt><dd>${recs.length ? pct(Bio.gc(recs.map(r => r.seq).join(''))) : '–'}</dd></dl>
+      <div class="section-h">Suggested next steps</div><div class="grid-tools"><button class="btn" data-act="mapToRef" type="button">Map to Reference…</button><button class="btn" data-act="deNovo" type="button">De Novo Assemble…</button><button class="btn" data-act="msa" type="button">Multiple Align…</button><button class="btn" data-act="groupList" type="button">Group into List</button><button class="btn" data-act="concatenate" type="button">Concatenate</button></div>`;
+      pane.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) run(a.dataset.act); });
+    }
+  }
+  function selectionStatus(info) {
+    if (!info) { const d = curDoc(); status(d ? d.name : 'Ready'); return; }
+    if (info.cols === 0) { status(`Caret at column ${fmt(info.c0 + 1)}${info.row ? ` (base ${fmt(info.u0 + 1)} of ${info.row.name})` : ''}`); return; }
+    const rowsTxt = info.r0 >= 0 && info.r1 > info.r0 ? ` in ${info.r1 - info.r0 + 1} sequences` : '';
+    let msg = `Selected ${fmt(info.cols)} column${info.cols > 1 ? 's' : ''} from ${fmt(info.c0 + 1)} to ${fmt(info.c1)}${rowsTxt}`;
+    if (info.row && (viewer?.m.kind !== 'single')) msg += ` (${fmt(info.ungapped)} ungapped bases from ${fmt(info.u0 + 1)} to ${fmt(info.u1)})`;
+    if (info.text && info.text.length && info.row && viewer?.m.kind === 'single' && !viewer.m.protein) msg += ` · GC ${pct(Bio.gc(info.text))}${info.text.length >= 10 && info.text.length <= 60 ? ` · Tm ${Bio.tm(info.text).toFixed(1)} °C` : ''}`;
+    status(msg);
+  }
+  function hoverStatus(col, t) {
+    const m = viewer?.m; if (!m) return; let s = `Column ${fmt(col + 1)}`;
+    if (m.cons) { s += ` · consensus ${m.cons.seq[col] || ''}`; if (m.kind === 'contig') s += ` · coverage ${m.cons.coverage[col] ?? 0}`; else s += ` · identity ${Math.round((m.cons.identity[col] ?? 0) * 100)}%`; }
+    if (t?.row) { const r = t.row, k = col - r.start; if (k >= 0 && k < r.seq.length && r.seq[k] !== ' ') s += ` · ${r.name}: ${r.seq[k]}${r.seq[k] !== '-' ? ' @ ' + fmt(viewer.ungappedAt(r, col) + 1) : ''}`; }
+    $('#hoverInfo').textContent = s;
+  }
+  function viewerContext(ev, h) {
+    const items = [{ cmd: 'copy', label: 'Copy Selection' }, { cmd: 'extractRegion' }, { cmd: 'addAnnotation' }, '-', { cmd: 'revcomp' }, { cmd: 'translate' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }];
+    if (h.ann) { viewer.selectAnnotation(h.ann); items.unshift({ label: `Edit “${h.ann.a.name}”…`, run: () => editAnnotationDlg(h.ann.row, h.ann.a) }, { label: 'Delete Annotation', run: () => run('deleteAnnotation') }, '-'); }
+    contextMenu(ev, items);
+  }
+  // inline sequence editing
+  let lastEditTs = 0;
+  function viewerKey(e) {
+    const d = curDoc();
+    if (!S.view.editing || !d || d.type !== 'sequence' || e.ctrlKey || e.metaKey || e.altKey) {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { if (!viewer.wrap) { viewer.sc.scrollLeft += (e.key === 'ArrowRight' ? 1 : -1) * 120; e.preventDefault(); } }
+      return;
+    }
+    const sel = viewer.sel; const caret = viewer.caret ?? (sel ? sel.c0 : null); if (caret == null && !sel) return;
+    const allowed = d.molType === 'Protein' ? /^[A-Za-z*]$/ : /^[ACGTURYSWKMBDHVNacgturyswkmbdhvn\-]$/;
+    let s0 = sel && sel.c1 > sel.c0 ? sel.c0 : caret, s1 = sel && sel.c1 > sel.c0 ? sel.c1 : caret, ins = '';
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const c = Math.max(0, Math.min(d.seq.length, (caret ?? s0) + (e.key === 'ArrowRight' ? 1 : -1))); viewer.caret = c; viewer.sel = { r0: 0, r1: 0, c0: c, c1: c }; viewer.afterSel(); return; }
+    if (e.key === 'Backspace') { if (s0 === s1) s0 = Math.max(0, s0 - 1); }
+    else if (e.key === 'Delete') { if (s0 === s1) s1 = Math.min(d.seq.length, s1 + 1); }
+    else if (e.key.length === 1 && allowed.test(e.key)) ins = e.key.toUpperCase();
+    else return;
+    e.preventDefault(); if (s0 === s1 && !ins) return;
+    if (Date.now() - lastEditTs > 1500) Store.checkpoint('Edit sequence'); lastEditTs = Date.now();
+    editSequence(d, s0, s1, ins);
+    viewer.caret = s0 + ins.length; viewer.sel = { r0: 0, r1: 0, c0: viewer.caret, c1: viewer.caret };
+    viewer.invalidate(); viewer.setDoc(d, true); viewer.afterSel(); renderTable(); renderOptions(d, currentTab);
+  }
+  function editSequence(d, s0, s1, ins) {
+    const delta = ins.length - (s1 - s0);
+    d.seq = d.seq.slice(0, s0) + ins + d.seq.slice(s1);
+    d.annotations = (d.annotations || []).filter(a => !(a.start >= s0 && a.end <= s1 && s1 > s0)).map(a => {
+      if (a.end <= s0) return a; if (a.start >= s1) return { ...a, start: a.start + delta, end: a.end + delta };
+      return { ...a, start: Math.min(a.start, s0), end: Math.max(s0 + ins.length, a.end + delta) };
+    });
+    Store.touch(d); Store.commit('edit');
+  }
+  function renderViewToolbar(d, tab) {
+    const vt = $('#viewToolbar'); vt.innerHTML = '';
+    if (!d || !['Sequence View', 'Contig View', 'Alignment View'].includes(tab)) return;
+    const seq = d.type === 'sequence';
+    const B = (cmd, label, extra = '') => { const c = cmds[cmd]; const en = !c?.enabled || c.enabled(); return `<button class="vt-btn${extra}" type="button" data-cmd="${cmd}" ${en ? '' : 'disabled'} title="${esc(c?.label || label)}${c?.key ? ' (' + c.key + ')' : ''}">${label}</button>`; };
+    vt.innerHTML = B('extractRegion', 'Extract') + B('revcomp', 'R.C.') + B('translate', 'Translate') + B('addAnnotation', '<span class="dot" style="background:var(--ann-cds)"></span>Add Annotation') +
+      (seq ? B('toggleEdit', '✎ Allow Editing', S.view.editing ? ' on' : '') : '') + `<button class="vt-btn" type="button" data-drop="annot" data-menu-anchor="1">Annotate &amp; Predict ▾</button>` + B('find', 'Find') +
+      '<span class="vt-sep"></span>' + B('save', 'Save') +
+      `<span class="vt-right"><button class="vt-btn" type="button" data-cmd="zoomOut" title="Zoom out (Ctrl −)">−</button><span class="zoom-pct" id="zoomPct">${viewer ? viewer.zoomPct() : ''}%</span><button class="vt-btn" type="button" data-cmd="zoomIn" title="Zoom in (Ctrl +)">+</button><button class="vt-btn" type="button" data-cmd="zoomFit" title="Zoom to fit (Ctrl 0)">Fit</button><button class="vt-btn" type="button" data-cmd="zoomBases" title="Zoom to bases">Bases</button><button class="vt-btn" type="button" data-cmd="toggleOptions" title="Show/hide options panel">⚙</button></span>`;
+  }
+  function renderOptions(d, tab) {
+    const op = $('#optionsPanel'); op.innerHTML = '';
+    if (!d || !['Sequence View', 'Contig View', 'Alignment View'].includes(tab)) return;
+    const v = S.view, aln = d.type === 'alignment', prot = d.molType === 'Protein';
+    const cb = (k, l, extra = '') => `<div class="op-row"><label><input type="checkbox" data-opt="${k}" ${v[k] ? 'checked' : ''}>${l}</label>${extra}</div>`;
+    const sel = (k, opts) => `<select data-opt="${k}">${opts.map(([a, b]) => `<option value="${a}" ${v[k] === a ? 'selected' : ''}>${b}</option>`).join('')}</select>`;
+    const legend = prot ? [['aa-hyd', 'Hydrophobic'], ['aa-pol', 'Polar'], ['aa-pos', 'Positive'], ['aa-neg', 'Negative'], ['aa-spec', 'G / P'], ['aa-stop', 'Stop']] : [['nt-a', 'A'], ['nt-c', 'C'], ['nt-g', 'G'], ['nt-t', 'T']];
+    op.innerHTML = `<div class="op-sec"><h4>General</h4><div class="op-row"><span>Colours</span>${sel('colors', [['standard', prot ? 'Amino acid class' : 'Nucleotide'], ['mono', 'Monochrome']])}</div><div class="legend">${legend.map(([c, l]) => `<span><i style="background:var(--${c})"></i>${l}</span>`).join('')}</div></div>
+      <div class="op-sec"><h4>Display</h4>
+      ${cb('graphs', aln ? (d.subtype === 'contig' ? 'Coverage graph' : 'Identity graph') : 'GC graph')}
+      ${cb('annotations', 'Annotations')}
+      ${aln ? cb('consensus', 'Consensus') : ''}
+      ${aln ? `<div class="op-row"><span>Highlight</span>${sel('highlight', [['consensus', 'vs consensus'], ['reference', 'vs reference'], ['none', 'Off']])}</div>` : ''}
+      ${!aln && !prot ? cb('complement', 'Complement') : ''}
+      ${!aln && !prot ? cb('translation', 'Translation', sel('frames', [['0', 'Frame 1'], ['1', 'Frame 2'], ['2', 'Frame 3'], ['all', 'All 3']])) : ''}
+      ${!aln ? cb('wrap', 'Wrap') : ''}
+      ${aln ? cb('numbers', 'Sequence numbers') : ''}
+      </div>
+      <div class="op-sec"><h4>Statistics</h4>${statsBlock(d)}</div>`;
+  }
+  function statsBlock(d) {
+    const s = Store.stats(d); const rows = [];
+    if (d.type === 'sequence') { rows.push(['Length', fmt(s.length) + (d.molType === 'Protein' ? ' aa' : ' bp')]); if (s.gc != null) rows.push(['GC', pct(s.gc)]); rows.push(['Mol. weight', (Bio.molWeight(d.seq, d.molType) / 1000).toFixed(1) + ' kDa']); rows.push(['Annotations', fmt((d.annotations || []).length)]); }
+    else if (d.type === 'alignment') { rows.push(['Sequences', fmt(s.n)], ['Columns', fmt(s.length)], ['Pairwise id.', pct(s.pairwise)], ['Identical sites', pct(s.identical)]); if (d.subtype === 'contig' && viewer?.m.cons) { const c = viewer.m.cons.coverage; let sum = 0, mx = 0; for (const x of c) { sum += x; if (x > mx) mx = x; } rows.push(['Mean coverage', (sum / c.length).toFixed(1)], ['Max coverage', mx]); } }
+    else if (d.type === 'list') rows.push(['Sequences', fmt(s.n)], ['Longest', fmt(s.max)], ['Shortest', fmt(s.min)]);
+    return rows.map(([a, b]) => `<div class="op-row"><span style="color:var(--muted)">${a}</span><span>${b}</span></div>`).join('');
+  }
+  function bindViewerChrome() {
+    $('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (!b) return; const d = curDoc(); S.tabs[d ? typeKey(d) : 'multi'] = b.dataset.tab; savePrefs(); renderViewer(); });
+    $('#viewToolbar').addEventListener('click', e => {
+      const dr = e.target.closest('[data-drop]'); if (dr) { dropdown(dr, MENUS()['Annotate & Predict']); return; }
+      const b = e.target.closest('[data-cmd]'); if (b && !b.disabled) run(b.dataset.cmd);
+    });
+    $('#optionsPanel').addEventListener('change', e => {
+      const k = e.target.dataset.opt; if (!k) return;
+      S.view[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; savePrefs();
+      if (viewer) { if (k === 'wrap') { viewer.fitted = false; } viewer.resize(k === 'wrap'); }
+    });
+  }
+
+  // ================= other views =================
+  const VIEWS = {
+    'Annotations': (d, pane) => {
+      const rows = d.type === 'sequence' ? [{ name: d.name, annotations: d.annotations || [], ri: 0 }] : d.rows.map((r, i) => ({ name: r.name, annotations: r.annotations || [], ri: i })).filter(r => r.annotations.length);
+      const all = rows.flatMap(r => r.annotations.map((a, ai) => ({ ...a, track: r.name, ri: r.ri, ai, orig: a })));
+      const types = [...new Set(all.map(a => a.type))];
+      let filt = '', typ = '', sortK = 'start', dir = 1;
+      const draw = () => {
+        let list = all.filter(a => (!typ || a.type === typ) && (!filt || (a.name + ' ' + a.type).toLowerCase().includes(filt)));
+        list.sort((a, b) => { const x = sortK === 'len' ? a.end - a.start : a[sortK], y = sortK === 'len' ? b.end - b.start : b[sortK]; return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+        $('.ann-body', pane).innerHTML = list.length ? list.map(a => `<tr data-ri="${a.ri}" data-ai="${a.ai}"><td><span class="chip"><i style="background:${Views.annColor(a)}"></i>${esc(a.name)}</span></td><td>${esc(a.type)}</td><td class="num">${fmt(a.start + 1)}</td><td class="num">${fmt(a.end)}</td><td class="num">${fmt(a.end - a.start)}</td><td>${a.strand < 0 ? '← reverse' : a.strand > 0 ? '→ forward' : 'none'}</td>${rows.length > 1 || d.type !== 'sequence' ? `<td>${esc(a.track)}</td>` : ''}</tr>`).join('') : `<tr><td colspan="7" style="color:var(--muted)">No annotations${all.length ? ' match the filter' : '. Select a region in the sequence view and use Add Annotation, or run Annotate & Predict → Find ORFs.'}</td></tr>`;
+        $('.ann-count', pane).textContent = `${list.length} of ${all.length}`;
+      };
+      pane.innerHTML = `<div class="grid-tools"><input type="search" placeholder="Filter annotations" class="ann-f" aria-label="Filter annotations"><select class="ann-t" aria-label="Annotation type"><option value="">All types</option>${types.map(t => `<option>${esc(t)}</option>`).join('')}</select><span class="note ann-count"></span><span style="flex:1"></span>${d.type === 'sequence' ? '<button class="btn" type="button" data-act="addAnnotation">Add…</button><button class="btn" type="button" data-act="exportAnnCsv">Export CSV</button>' : ''}</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th data-s="name">Name</th><th data-s="type">Type</th><th data-s="start">Minimum</th><th data-s="end">Maximum</th><th data-s="len">Length</th><th data-s="strand">Direction</th>${rows.length > 1 || d.type !== 'sequence' ? '<th data-s="track">Track</th>' : ''}</tr></thead><tbody class="ann-body"></tbody></table></div>`;
+      $('.ann-f', pane).oninput = e => { filt = e.target.value.toLowerCase(); draw(); };
+      $('.ann-t', pane).onchange = e => { typ = e.target.value; draw(); };
+      pane.addEventListener('click', e => {
+        const a = e.target.closest('[data-act]'); if (a) { if (a.dataset.act === 'exportAnnCsv') { const csv = 'Name,Type,Minimum,Maximum,Length,Direction\n' + all.map(x => [x.name, x.type, x.start + 1, x.end, x.end - x.start, x.strand < 0 ? 'reverse' : 'forward'].map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'); showText('Annotations (CSV)', csv, d.name + '_annotations.csv'); } else run(a.dataset.act); return; }
+        const th = e.target.closest('th[data-s]'); if (th) { const k = th.dataset.s; dir = sortK === k ? -dir : 1; sortK = k; draw(); }
+      });
+      pane.addEventListener('dblclick', e => {
+        const tr = e.target.closest('tr[data-ai]'); if (!tr) return; const ri = +tr.dataset.ri, ai = +tr.dataset.ai;
+        S.tabs[typeKey(d)] = tabsFor(d).find(t => /View$/.test(t) && t !== 'Text View'); renderViewer();
+        setTimeout(() => { const r = viewer?.m.rows[ri]; const ann = r?.annotations[ai]; if (ann) viewer.selectAnnotation({ row: r, a: ann, ri }); viewer?.scrollToCol(viewer.sel.c0, true); }, 40);
+      });
+      draw();
+    },
+    'Restriction Sites': (d, pane) => {
+      const sites = Bio.findSites(d.seq, d.topology === 'circular'); const by = {};
+      sites.forEach(s => { (by[s.enzyme] = by[s.enzyme] || []).push(s); });
+      const ens = Bio.ENZYMES.map(e => ({ ...e, hits: by[e.name] || [] }));
+      const row = e => `<tr><td>${e.name}</td><td style="font-family:var(--font-mono)">${e.site.slice(0, e.cut)}^${e.site.slice(e.cut)}</td><td class="num">${e.hits.length}</td><td>${e.hits.slice(0, 12).map(h => fmt(h.cut)).join(', ')}${e.hits.length > 12 ? ' …' : ''}</td></tr>`;
+      pane.innerHTML = `<div class="section-h">Unique cutters (${ens.filter(e => e.hits.length === 1).length})</div><p class="note">Cut positions are after the given base, on the top strand. ${d.topology === 'circular' ? 'Circular sequence: sites spanning the origin are included.' : ''}</p>
+      <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Enzyme</th><th>Site</th><th>Cuts</th><th>Positions</th></tr></thead><tbody>${ens.filter(e => e.hits.length === 1).map(row).join('')}</tbody></table></div>
+      <div class="section-h">Two or more cuts</div><div style="overflow-x:auto"><table class="grid"><tbody>${ens.filter(e => e.hits.length > 1).sort((a, b) => a.hits.length - b.hits.length).map(row).join('')}</tbody></table></div>
+      <div class="section-h">Non-cutters</div><p>${ens.filter(e => !e.hits.length).map(e => e.name).join(', ') || 'None'}</p>
+      <div class="grid-tools" style="margin-top:12px"><button class="btn primary" type="button" data-act="digest">Digest &amp; run virtual gel…</button><button class="btn" type="button" data-act="findSites">Annotate sites…</button></div>`;
+      pane.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) run(a.dataset.act); });
+    },
+    'Text View': (d, pane) => {
+      const fmts = d.type === 'sequence' ? ['GenBank', 'FASTA'] : d.type === 'tree' ? ['Newick'] : ['FASTA'];
+      let f = S.textFmt && fmts.includes(S.textFmt) ? S.textFmt : fmts[0];
+      const txt = () => f === 'GenBank' ? Bio.toGenBank(d) : f === 'Newick' ? d.newick : d.type === 'sequence' ? Bio.toFasta(d.name, d.seq, d.description) : (d.rows || d.seqs).map(r => '>' + r.name.replace(/\s+/g, '_') + '\n' + Bio.wrap(d.type === 'alignment' ? ('-'.repeat(r.start) + r.seq).padEnd(d.ncols, '-').replace(/ /g, '-') : r.seq) + '\n').join('');
+      const draw = () => { const t = txt(); pane.innerHTML = `<div class="grid-tools">${fmts.map(x => `<button class="btn${x === f ? ' primary' : ''}" type="button" data-f="${x}">${x}</button>`).join('')}<span style="flex:1"></span><button class="btn" type="button" data-copy>Copy</button></div><pre class="textview">${esc(t.length > 400000 ? t.slice(0, 400000) + '\n… (truncated, use Export for the full text)' : t)}</pre>`; };
+      pane.addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { f = S.textFmt = b.dataset.f; draw(); } if (e.target.closest('[data-copy]')) copyText(txt()); });
+      draw();
+    },
+    'Info': (d, pane) => {
+      const s = Store.stats(d);
+      const extra = [];
+      if (d.type === 'sequence' && d.molType !== 'Protein') { extra.push(['Molecular weight', `${(Bio.molWeight(d.seq, d.molType) / 1000).toFixed(2)} kDa (ssDNA)`]); if (s.length <= 60) extra.push(['Tm (nearest neighbour)', Bio.tm(d.seq).toFixed(1) + ' °C']); }
+      if (d.molType === 'Protein') extra.push(['Molecular weight', (Bio.molWeight(d.seq, 'Protein') / 1000).toFixed(2) + ' kDa']);
+      if (d.readDirection) extra.push(['Read direction', d.readDirection]);
+      pane.innerHTML = `<dl class="info-grid">
+        <dt>Name</dt><dd><input type="text" id="info-name" value="${esc(d.name)}"></dd>
+        <dt>Description</dt><dd><input type="text" id="info-desc" value="${esc(d.description || '')}"></dd>
+        <dt>Organism</dt><dd><input type="text" id="info-org" value="${esc(d.organism || '')}"></dd>
+        <dt>Document type</dt><dd>${esc(kindName(d))}</dd>
+        <dt>Folder</dt><dd>${esc(Store.folderPath(d.folderId))}</dd>
+        ${s.length ? `<dt>Length</dt><dd>${fmt(s.length)}${d.type === 'alignment' ? ' columns' : d.molType === 'Protein' ? ' aa' : ' bp'}</dd>` : ''}
+        ${s.gc != null ? `<dt>GC content</dt><dd>${pct(s.gc)}</dd>` : ''}
+        ${d.type !== 'sequence' ? `<dt>Sequences</dt><dd>${fmt(s.n)}</dd>` : ''}
+        ${s.pairwise != null ? `<dt>Pairwise identity</dt><dd>${pct(s.pairwise)}</dd><dt>Identical sites</dt><dd>${pct(s.identical)}</dd>` : ''}
+        ${extra.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}
+        <dt>Created</dt><dd>${new Date(d.created).toLocaleString()}</dd><dt>Modified</dt><dd>${new Date(d.modified).toLocaleString()}</dd>
+        <dt>Notes</dt><dd><textarea id="info-notes" rows="5" placeholder="Lab notes, primer IDs, sequencing order…">${esc(d.notes || '')}</textarea></dd>
+      </dl>`;
+      const bind = (id, key) => { $(id, pane).addEventListener('change', e => { Store.checkpoint('Edit ' + key); d[key] = e.target.value.trim(); Store.touch(d); Store.commit(); renderTable(); toast('Saved'); }); };
+      bind('#info-name', 'name'); bind('#info-desc', 'description'); bind('#info-org', 'organism'); bind('#info-notes', 'notes');
+    },
+    'Lengths Graph': (d, pane) => { const items = (d.rows || d.seqs).map(r => ({ name: r.name, length: Bio.ungap(r.seq).length })); pane.innerHTML = `<div class="section-h">Ungapped sequence lengths</div><div style="overflow-x:auto">${Views.lengthsSVG(items)}</div>`; },
+    'Distances': (d, pane) => {
+      const rows = d.rows.filter(r => !r.ref || d.subtype !== 'contig'); if (rows.length > 40) { pane.innerHTML = '<p class="note">Distance matrix is shown for alignments of up to 40 sequences.</p>'; return; }
+      const full = rows.map(r => ({ ...r, seq: (' '.repeat(r.start) + r.seq).padEnd(d.ncols, ' ') }));
+      const D = Bio.distanceMatrix(full, 'p');
+      pane.innerHTML = `<div class="section-h">Percent identity (pairwise, gaps excluded)</div><div style="overflow-x:auto"><table class="grid heat"><thead><tr><th></th>${rows.map((r, i) => `<th title="${esc(r.name)}">${i + 1}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr><th style="text-align:left">${i + 1}. ${esc(r.name)}</th>${rows.map((_, j) => { const v = i === j ? 1 : 1 - D[i][j]; return `<td style="background:color-mix(in srgb, var(--accent) ${Math.round(Math.max(0, (v - 0.6) / 0.4) * 70)}%, var(--bg))">${(v * 100).toFixed(1)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
+    },
+    'Tree View': (d, pane) => {
+      const draw = () => { pane.innerHTML = `<div class="grid-tools"><label class="fld check"><input type="checkbox" id="tr-bl" ${S.treeLengths ? 'checked' : ''}><span>Branch lengths</span></label><span class="note">${esc(d.method || '')}</span></div><div style="overflow-x:auto">${Views.treeSVG(d.newick, { lengths: S.treeLengths, width: Math.max(560, Math.min(1100, pane.clientWidth - 40)) })}</div>`; $('#tr-bl', pane).onchange = e => { S.treeLengths = e.target.checked; draw(); }; };
+      draw();
+    },
+    'Virtual Gel': (d, pane) => {
+      pane.innerHTML = `<div class="section-h">${esc(d.name)}</div><p class="note">${d.enzymes ? 'Enzymes: ' + esc(d.enzymes.join(', ')) + '. ' : ''}1% agarose, log-linear migration. Hover a band for its size.</p><div style="overflow-x:auto">${Views.gelSVG(d.lanes)}</div>
+      <div class="section-h">Fragments</div><div style="overflow-x:auto"><table class="grid"><thead><tr><th>Lane</th><th>Fragments (bp)</th></tr></thead><tbody>${d.lanes.map(l => `<tr><td>${esc(l.name)}</td><td>${l.sizes.slice().sort((a, b) => b - a).map(fmt).join(', ')}</td></tr>`).join('')}</tbody></table></div>`;
+    },
+    'Hits': (d, pane) => {
+      pane.innerHTML = `<div class="section-h">${esc(d.description)}</div><div style="overflow-x:auto"><table class="grid"><thead><tr><th>Target</th><th>Score</th><th>% Identity</th><th>Alignment length</th><th>Query coverage</th><th>Strand</th><th>Target range</th></tr></thead><tbody>${d.hits.map((h, i) => `<tr data-i="${i}"><td>${esc(h.name)}</td><td class="num">${fmt(Math.round(h.score))}</td><td class="num">${(h.identity * 100).toFixed(1)}%</td><td class="num">${fmt(h.alignLength)}</td><td class="num">${(h.coverage * 100).toFixed(0)}%</td><td>${h.strand > 0 ? 'Plus/Plus' : 'Plus/Minus'}</td><td>${fmt(h.tStart + 1)}–${fmt(h.tEnd)}</td></tr>`).join('') || '<tr><td colspan="7">No hits found.</td></tr>'}</tbody></table></div><p class="note">Double-click a hit to open the target with the matching region selected.</p><div class="section-h">Alignment of best hit</div><pre class="textview">${d.hits[0] ? esc(prettyPair(d.hits[0])) : '–'}</pre>`;
+      pane.addEventListener('dblclick', e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const h = d.hits[+tr.dataset.i]; const t = Store.doc(h.docId); if (!t) return toast('That document no longer exists', true); S.folderId = t.folderId; select([t.id]); setTimeout(() => { if (viewer) { const r = viewer.m.rows[h.rowIndex || 0]; const cm = viewer.colMap(r); viewer.selectRange(h.rowIndex || 0, cm[h.tStart], (cm[h.tEnd - 1] ?? cm[h.tStart]) + 1); } }, 60); renderTree(); });
+    },
+  };
+  function prettyPair(h) { let o = ''; for (let i = 0; i < h.alA.length; i += 60) { const a = h.alA.slice(i, i + 60), b = h.alB.slice(i, i + 60); o += 'Query  ' + a + '\n       ' + [...a].map((c, k) => (c === b[k] ? '|' : ' ')).join('') + '\nTarget ' + b + '\n\n'; } return o; }
+
+  // ================= annotation dialog =================
+  const ANN_TYPES = ['CDS', 'gene', 'misc_feature', 'promoter', 'terminator', 'rep_origin', 'primer_bind', 'RBS', 'mRNA', 'exon', 'intron', 'ORF', 'motif', 'restriction_site', 'regulatory', 'polyA_signal', 'sig_peptide', 'misc_binding'];
+  const SWATCH = ['', '#f2cf4a', '#63b86a', '#4fb3bf', '#f29a4a', '#e8558a', '#9775fa', '#4a86e8', '#b3bcc6'];
+  function editAnnotationDlg(row, a, isNew) {
+    const d = curDoc(); if (!d) return;
+    let color = a.color || '';
+    const dlg = dialog({
+      title: isNew ? 'Add Annotation' : 'Edit Annotation',
+      body: F.row(F.text('name', 'Name', a.name), F.select('type', 'Type', [...new Set([a.type, ...ANN_TYPES])], a.type)) + F.row(F.num('start', 'Start (1-based)', a.start + 1, { min: 1 }), F.num('end', 'End', a.end, { min: 1 }), F.select('strand', 'Direction', [['1', 'Forward →'], ['-1', 'Reverse ←'], ['0', 'None']], String(a.strand ?? 1))) +
+        `<div class="fld"><span>Colour</span><div class="swatches">${SWATCH.map(c => `<button type="button" data-c="${c}" class="${c === color ? 'on' : ''}" style="background:${c || 'linear-gradient(135deg,var(--panel) 45%,var(--bad) 50%,var(--panel) 55%)'}" title="${c ? c : 'Automatic by type'}"></button>`).join('')}</div></div>` + F.area('note', 'Note', a.qualifiers?.note || ''),
+      buttons: [...(isNew ? [] : [{ label: 'Delete', danger: true, action: () => { Store.checkpoint('Delete annotation'); row.annotations.splice(row.annotations.indexOf(a), 1); if (row !== d) syncRowAnn(d, row); Store.touch(d); Store.commit(); viewer?.invalidate(); renderViewer(true); } }]), { label: 'Cancel' }, {
+        label: isNew ? 'Add' : 'Save', primary: true, action: api => {
+          const v = api.vals(); const len = Bio.ungap(row.seq).length;
+          const s = Math.max(1, Math.min(len, v.start || 1)) - 1, e = Math.max(s + 1, Math.min(len, v.end || len));
+          Store.checkpoint(isNew ? 'Add annotation' : 'Edit annotation');
+          const upd = { name: v.name || v.type, type: v.type, start: s, end: e, strand: +v.strand, color: color || undefined, qualifiers: { ...(a.qualifiers || {}), note: v.note || undefined } };
+          if (isNew) { row.annotations = row.annotations || []; row.annotations.push(upd); } else Object.assign(a, upd);
+          if (d.type === 'sequence') d.annotations = row.annotations;
+          Store.touch(d); Store.commit(); viewer?.invalidate(); renderViewer(true); toast(isNew ? `Added ${upd.name}` : 'Annotation updated');
+        },
+      }],
+    });
+    dlg.form.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { color = b.dataset.c; $$('[data-c]', dlg.form).forEach(x => x.classList.toggle('on', x === b)); } });
+  }
+  function syncRowAnn() { /* rows are edited in place */ }
+
+  // ================= splitters & layout =================
+  function bindSplitters() {
+    const apply = () => { if (S.layout.sources) $('#sources').style.width = S.layout.sources + 'px'; if (S.layout.docs) $('#docPane').style.height = S.layout.docs + 'px'; };
+    apply();
+    $$('.splitter').forEach(sp => sp.addEventListener('mousedown', e => {
+      e.preventDefault(); const kind = sp.dataset.split; const x0 = e.clientX, y0 = e.clientY;
+      const w0 = $('#sources').offsetWidth, h0 = $('#docPane').offsetHeight;
+      const mv = ev => { if (kind === 'sources') { S.layout.sources = Math.max(150, Math.min(480, w0 + ev.clientX - x0)); } else { S.layout.docs = Math.max(70, Math.min(innerHeight - 220, h0 + ev.clientY - y0)); } apply(); };
+      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); savePrefs(); };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+    }));
+  }
+
+  // ================= keyboard =================
+  function bindKeys() {
+    document.addEventListener('keydown', e => {
+      if ($('#modalRoot .backdrop')) return;
+      if (e.key === 'Escape' && openMenu) { closeMenus(); return; }
+      const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+      const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
+      const map = [
+        [mod && e.altKey && k === 'n', 'newSequence'], [mod && e.shiftKey && k === 'n', 'newFolder'], [mod && !e.shiftKey && k === 'o', 'importFile'], [mod && !e.shiftKey && k === 's', 'save'], [mod && e.shiftKey && k === 's', 'saveAs'],
+        [mod && !e.shiftKey && k === 'z', 'undo'], [mod && (k === 'y' || (e.shiftKey && k === 'z')), 'redo'], [mod && k === 'f', 'find'], [e.key === 'F3' && !e.shiftKey, 'findNext'], [e.key === 'F3' && e.shiftKey, 'findPrev'],
+        [mod && k === 'g', 'gotoBase'], [mod && k === 'd', 'nextAnnotation'], [mod && k === 'r' && !e.shiftKey, 'markRead'], [mod && k === 'u', 'markUnread'], [mod && (k === '=' || k === '+'), 'zoomIn'], [mod && k === '-', 'zoomOut'], [mod && k === '0', 'zoomFit'],
+        [e.altKey && e.key === 'ArrowLeft', 'back'], [e.altKey && e.key === 'ArrowRight', 'forward'], [mod && e.shiftKey && k === 'l', 'toggleDark'], [mod && e.shiftKey && k === 'b', 'backup'], [mod && e.altKey && k === 'g', 'gotoBase'],
+      ];
+      if (!typing) map.push([e.key === 'Delete' && !e.shiftKey && !S.view.editing && document.activeElement !== viewer?.sc, 'deleteDocs'], [e.key === 'Delete' && e.shiftKey, 'eraseDocs'], [mod && k === 'c', 'copy'], [mod && k === 'x', 'cut'], [mod && k === 'a', 'selectAll'], [e.key === '?' , 'shortcuts']);
+      for (const [cond, id] of map) if (cond) { const c = cmds[id]; if (typing && !['save', 'undo', 'redo', 'find', 'importFile'].includes(id)) return; if (id === 'copy' && window.getSelection()?.toString()) return; e.preventDefault(); if (!c.enabled || c.enabled()) run(id); return; }
+    });
+    document.addEventListener('paste', e => {
+      if (/INPUT|TEXTAREA/.test(e.target.tagName) || $('#modalRoot .backdrop')) return;
+      const t = e.clipboardData?.getData('text'); if (!t) return;
+      if (S.clipboardDocs && t === S.clipboardDocs.text) { e.preventDefault(); pasteDocs(); return; }
+      e.preventDefault(); importText(t, 'Pasted sequence', S.pasteRC);
+      S.pasteRC = false;
+    });
+    // drop files anywhere
+    document.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+    document.addEventListener('drop', e => { if (!e.dataTransfer.files?.length) return; e.preventDefault(); importFiles([...e.dataTransfer.files]); });
+  }
+  function pasteDocs() { const ids = S.clipboardDocs.ids; Store.checkpoint('Paste documents'); const out = []; ids.forEach(id => { const d = Store.doc(id); if (!d) return; const c = JSON.parse(JSON.stringify(d)); delete c.id; c.name = d.name + (S.clipboardDocs.cut ? '' : ' copy'); out.push(c); if (S.clipboardDocs.cut) Store.removeDocs([id], true); }); addDocs(out); toast(`Pasted ${out.length} document${out.length > 1 ? 's' : ''}`); if (S.clipboardDocs.cut) S.clipboardDocs = null; }
+
+  // ================= import =================
+  function importText(text, name = 'Imported', rc = false) {
+    const res = Bio.detectAndParse(text, name);
+    if (res.kind === 'newick') { addDocs([{ type: 'tree', name: name.replace(/\.[^.]+$/, ''), newick: text.trim(), method: 'Imported' }]); toast('Imported tree'); return 1; }
+    const recs = (res.records || []).filter(r => r.seq && r.seq.length);
+    if (!recs.length) { toast('No sequences found. Supported: FASTA, GenBank, FASTQ, Newick, or plain sequence text.', true); return 0; }
+    Store.checkpoint('Import');
+    const docs = recs.map(r => ({ type: 'sequence', name: r.name, description: r.description || '', organism: r.organism || '', seq: rc && r.molType !== 'Protein' ? Bio.revcomp(r.seq) : r.seq, molType: r.molType, topology: r.topology || 'linear', annotations: rc ? [] : (r.annotations || []), ...(res.kind === 'fastq' ? { readDirection: 'forward', quality: r.quality } : {}) }));
+    addDocs(docs);
+    toast(`Imported ${docs.length} sequence${docs.length > 1 ? 's' : ''} (${res.kind === 'raw' ? 'plain text' : res.kind.toUpperCase()})`);
+    return docs.length;
+  }
+  async function importFiles(files) {
+    let n = 0;
+    for (const f of files) {
+      const text = await f.text();
+      if (/\.json$/i.test(f.name)) { try { const data = JSON.parse(text); if (data.folders && data.docs) { await restoreFrom(data); continue; } } catch (e) { toast(`${f.name}: not a valid backup`, true); continue; } }
+      if (/\.(ab1|scf)$/i.test(f.name)) { toast(`${f.name}: chromatogram files are not supported yet — export FASTA/FASTQ from your sequencer software.`, true); continue; }
+      n += importText(text, f.name);
+    }
+    return n;
+  }
+  async function restoreFrom(data) {
+    if (!(await confirmDlg('Restore backup', `Replace the current database with this backup (${data.docs.length} documents)? The current state can be brought back with Undo.`, 'Restore', true))) return;
+    Store.checkpoint('Restore backup'); delete data.app; delete data.exported; Store.replaceAll(data); Store.commit('reload'); openFolder('local'); toast('Backup restored');
+  }
+
+  function updateDbInfo() { $('#dbInfo').textContent = `${fmt(Store.db.docs.filter(d => d.folderId !== 'trash').length)} documents · ${Store.persistent ? 'saved in this browser' : 'not saved (storage blocked)'}`; }
+
+  // ================= commands =================
+  function cmd(id, label, fn, o = {}) { cmds[id] = { label, run: fn, ...o }; }
+  function run(id) { const c = cmds[id]; if (!c) return; if (c.enabled && !c.enabled()) return; try { const r = c.run(); if (r?.catch) r.catch(e => { console.error(e); toast(e.message, true); }); } catch (e) { console.error(e); toast(e.message || String(e), true); } }
+
+  // workflows are defined in actions.js
+  const WORKFLOWS = [];
+  function runWorkflow(w) { w.run(); }
+
+  async function init() {
+    setTheme(S.theme); Views.refreshColors();
+    buildMenubar(); buildToolbar(); bindTree(); bindTable(); bindViewerChrome(); bindSplitters(); bindKeys();
+    $('#themeBtn').onclick = () => setTheme(S.theme === 'system' ? 'light' : S.theme === 'light' ? 'dark' : 'system');
+    $('#newFolderBtn').onclick = () => run('newFolder');
+    $('#fileInput').addEventListener('change', async e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) await importFiles(files); });
+    if (innerWidth < 760) document.body.classList.add('hide-options');
+    Store.on((type) => { if (type === 'reload') { afterChange(); } if (type === 'saved' || type === 'load') updateDbInfo(); });
+    await Store.load();
+    const first = Store.db.folders.find(f => f.name === 'Assemblies') || Store.folder('local');
+    S.folderId = first.id; const contig = Store.docsIn(first.id)[0];
+    S.sel = contig ? [contig.id] : [];
+    renderTree(); renderTable(); renderViewer(); refreshToolbar(); pushHistory(); updateDbInfo();
+    window.addEventListener('resize', () => { viewer?.resize(); });
+  }
+
+  return {
+    $, $$, S, F, cmds, cmd, run, toast, status, busy, dialog, confirmDlg, showText, copyText, download, contextMenu, selDocs, curDoc, curSeqDoc, seqRecords, select, openFolder, afterChange, addDocs,
+    targetFolder, renderTree, renderTable, renderViewer, refreshToolbar, editAnnotationDlg, editSequence, importText, importFiles, restoreFrom, goHistory, setTheme, savePrefs, pasteDocs, renameDocInline, renameFolderInline, deleteFolder,
+    get viewer() { return viewer; }, get mapView() { return mapView; }, WORKFLOWS, runWorkflow, embedded, kindName, typeKey, tabsFor, init, DEFAULT_VIEW, DEFAULT_ALIGN,
+  };
+})();

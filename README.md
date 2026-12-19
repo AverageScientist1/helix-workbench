@@ -1,1 +1,37 @@
-# helix-workbench
+# Helix Workbench
+
+A desktop-style molecular biology workbench that runs entirely in the browser — no server, no install.
+
+## Run it
+
+Open `index.html` in Chrome, Edge or Firefox (double-click works). Everything is stored in the browser's IndexedDB;
+use **File → Back Up Data** to keep a copy and **File → Restore Backup** to load it on another machine.
+
+## What it does
+
+| Area | Features |
+|---|---|
+| Workspace | Folder tree with counts/unread, drag-and-drop moving, document table (sortable, resizable columns, filter), undo/redo, back/forward, deleted-items bin, backups |
+| Import / export | FASTA, GenBank (with features), FASTQ, Newick, plain text, paste from clipboard, drag files onto the window; export FASTA, GenBank, Newick, CSV, PNG of the view |
+| Viewers | Sequence view (zoom, wrap, complement, 3-frame translation, GC graph, annotation lanes, inline editing), circular plasmid map with unique cutters, contig view with coverage and disagreement highlighting, alignment view with identity graph, annotations table, restriction-site table, text view, info/notes, lengths graph, distance matrix, tree view, virtual gel |
+| Align / assemble | Map to reference (k-mer seeding + banded semi-global Gotoh alignment), de novo assembly (greedy overlap), center-star multiple alignment, pairwise alignment, consensus, mask alignment |
+| Analysis | Neighbor-joining / UPGMA trees (JC69 or p-distance), primer design + nearest-neighbour Tm, restriction digest + virtual gel, ORF finder, IUPAC motif search, local similarity search, annotation transfer, translate / back-translate / reverse complement / extract / concatenate |
+| Appearance | Light, dark, or follow-system theme (button in the top-right, **View → Theme**, or Ctrl+Shift+L) |
+
+## Files
+
+- `index.html` – layout and icons
+- `app.css` – styles and light/dark colour tokens
+- `js/bio.js` – sequence algorithms (parsers, alignment, trees, enzymes, primers)
+- `js/store.js` – IndexedDB storage, undo, example data
+- `js/viewer.js` – canvas sequence/contig viewer, plasmid map, tree/gel/length SVGs
+- `js/ui.js` – application shell (menus, tree, table, tabs, dialogs, shortcuts)
+- `js/actions.js` – every menu command and workflow
+
+No build step and no dependencies: the only external resource is the web font, and the app works without it.
+
+## Limits
+
+- Alignments are center-star (not iterative refinement); multiple alignment is capped at 9,000 residues per sequence.
+- Chromatogram files (.ab1/.scf) are not read yet; export FASTA/FASTQ from the sequencer software.
+- Only the standard genetic code is implemented.

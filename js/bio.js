@@ -1,0 +1,582 @@
+/* Helix Workbench — sequence algorithms (no dependencies) */
+'use strict';
+const Bio = (() => {
+  // ---------- basics ----------
+  const COMP = {};
+  'ACGTURYSWKMBDHVN'.split('').forEach((c, i) => { COMP[c] = 'TGCAAYRSWMKVHDBN'[i]; });
+  Object.keys(COMP).forEach(k => { COMP[k.toLowerCase()] = COMP[k].toLowerCase(); });
+  COMP['-'] = '-'; COMP[' '] = ' '; COMP['.'] = '.';
+
+  function complement(s) { const o = new Array(s.length); for (let i = 0; i < s.length; i++) o[i] = COMP[s[i]] ?? s[i]; return o.join(''); }
+  function revcomp(s) { const n = s.length, o = new Array(n); for (let i = 0; i < n; i++) o[n - 1 - i] = COMP[s[i]] ?? s[i]; return o.join(''); }
+  function clean(s, protein) {
+    s = String(s).toUpperCase().replace(/[\s\d]/g, '');
+    return protein ? s.replace(/[^A-Z*\-]/g, '') : s.replace(/[^ACGTURYSWKMBDHVN\-]/g, '');
+  }
+  function guessMolType(s) {
+    const t = s.replace(/[-\s]/g, '').toUpperCase(); if (!t.length) return 'DNA';
+    let nuc = 0; for (const c of t) if ('ACGTUN'.includes(c)) nuc++;
+    if (nuc / t.length > 0.9) return t.includes('U') && !t.includes('T') ? 'RNA' : 'DNA';
+    return 'Protein';
+  }
+  function gc(s) {
+    let g = 0, n = 0;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i) & 0xDF; if (c === 71 || c === 67 || c === 83) { g++; n++; } else if (c === 65 || c === 84 || c === 85 || c === 87) n++; }
+    return n ? g / n : 0;
+  }
+  function ungap(s) { return s.replace(/[- ]/g, ''); }
+
+  // ---------- genetic code ----------
+  const B = 'TCAG', AA = 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG';
+  const CODE = {};
+  for (let i = 0; i < 64; i++) CODE[B[i >> 4] + B[(i >> 2) & 3] + B[i & 3]] = AA[i];
+  const BACK = {};
+  Object.entries(CODE).forEach(([c, a]) => { (BACK[a] = BACK[a] || []).push(c); });
+  const PREFERRED = { A: 'GCC', R: 'CGC', N: 'AAC', D: 'GAC', C: 'TGC', Q: 'CAG', E: 'GAG', G: 'GGC', H: 'CAC', I: 'ATC', L: 'CTG', K: 'AAG', M: 'ATG', F: 'TTC', P: 'CCG', S: 'AGC', T: 'ACC', W: 'TGG', Y: 'TAC', V: 'GTG', '*': 'TAA' };
+  function codonAA(c) { c = c.toUpperCase().replace(/U/g, 'T'); return CODE[c] || (c.includes('-') ? '-' : 'X'); }
+  function translate(seq, frame = 0, toStop = false) {
+    seq = ungap(seq).toUpperCase().replace(/U/g, 'T');
+    let o = '';
+    for (let i = frame; i + 3 <= seq.length; i += 3) { const a = CODE[seq.substr(i, 3)] || 'X'; if (toStop && a === '*') break; o += a; }
+    return o;
+  }
+  function backTranslate(p) { let o = ''; for (const a of p.toUpperCase()) o += PREFERRED[a] || 'NNN'; return o; }
+
+  // ---------- physical properties ----------
+  const NN = { AA: [-7.9, -22.2], TT: [-7.9, -22.2], AT: [-7.2, -20.4], TA: [-7.2, -21.3], CA: [-8.5, -22.7], TG: [-8.5, -22.7], GT: [-8.4, -22.4], AC: [-8.4, -22.4], CT: [-7.8, -21.0], AG: [-7.8, -21.0], GA: [-8.2, -22.2], TC: [-8.2, -22.2], CG: [-10.6, -27.2], GC: [-9.8, -24.4], GG: [-8.0, -19.9], CC: [-8.0, -19.9] };
+  function tm(seq, na = 0.05, conc = 500e-9) {
+    seq = ungap(seq).toUpperCase().replace(/U/g, 'T');
+    const n = seq.length; if (!n) return 0;
+    if (n < 14) { let at = 0, g = 0; for (const c of seq) { if (c === 'A' || c === 'T') at++; else if (c === 'G' || c === 'C') g++; } return 2 * at + 4 * g; }
+    let dH = 0, dS = 0;
+    for (const end of [seq[0], seq[n - 1]]) { if (end === 'G' || end === 'C') { dH += 0.1; dS += -2.8; } else { dH += 2.3; dS += 4.1; } }
+    for (let i = 0; i < n - 1; i++) { const p = NN[seq.substr(i, 2)]; if (p) { dH += p[0]; dS += p[1]; } }
+    dS += 0.368 * (n - 1) * Math.log(na);
+    return (dH * 1000) / (dS + 1.987 * Math.log(conc / 4)) - 273.15;
+  }
+  const NMW = { A: 331.2, C: 307.2, G: 347.2, T: 322.2, U: 308.2 };
+  const AMW = { A: 71.08, R: 156.19, N: 114.1, D: 115.09, C: 103.14, E: 129.12, Q: 128.13, G: 57.05, H: 137.14, I: 113.16, L: 113.16, K: 128.17, M: 131.19, F: 147.18, P: 97.12, S: 87.08, T: 101.1, W: 186.21, Y: 163.18, V: 99.13 };
+  function molWeight(seq, mol) {
+    seq = ungap(seq).toUpperCase(); let w = 0;
+    if (mol === 'Protein') { for (const c of seq) w += AMW[c] || 110; return w + 18.02; }
+    for (const c of seq) w += NMW[c] || 330; return w - 61.96;
+  }
+
+  // ---------- parsing ----------
+  function parseFasta(text) {
+    const out = []; let cur = null;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith('>')) { const h = line.slice(1).trim(); const sp = h.search(/\s/); cur = { name: sp < 0 ? h : h.slice(0, sp), description: sp < 0 ? '' : h.slice(sp + 1).trim(), seq: '' }; out.push(cur); }
+      else if (cur && line && !line.startsWith(';')) cur.seq += line.replace(/[\s\d*]/g, '');
+    }
+    out.forEach(r => { r.seq = r.seq.toUpperCase(); r.molType = guessMolType(r.seq); });
+    return out;
+  }
+  function parseFastq(text) {
+    const L = text.split(/\r?\n/), out = [];
+    for (let i = 0; i + 1 < L.length; i += 4) { if (!L[i].startsWith('@')) { i -= 3; continue; } const h = L[i].slice(1).trim().split(/\s+/); out.push({ name: h[0], description: h.slice(1).join(' '), seq: L[i + 1].trim().toUpperCase(), molType: 'DNA', quality: (L[i + 3] || '').trim() }); }
+    return out;
+  }
+  function parseLocation(loc) {
+    const strand = /complement\(/.test(loc) ? -1 : 1;
+    const nums = (loc.match(/\d+/g) || []).map(Number);
+    if (!nums.length) return null;
+    const segs = [];
+    const re = /<?(\d+)(?:\.\.>?(\d+))?/g; let m;
+    while ((m = re.exec(loc))) segs.push([+m[1] - 1, +(m[2] || m[1])]);
+    const start = Math.min(...nums) - 1, end = Math.max(...nums);
+    return { start, end, strand, segments: segs.length > 1 ? segs : null };
+  }
+  function parseGenBank(text) {
+    const recs = [];
+    for (const block of text.split(/^\/\/\s*$/m)) {
+      if (!/LOCUS/.test(block)) continue;
+      const rec = { name: 'Unnamed', description: '', seq: '', topology: 'linear', annotations: [], organism: '' };
+      const lines = block.split(/\r?\n/);
+      let section = '', feat = null, lastQual = null;
+      for (const line of lines) {
+        if (/^LOCUS/.test(line)) { const t = line.split(/\s+/); rec.name = t[1] || rec.name; if (/circular/i.test(line)) rec.topology = 'circular'; if (/\baa\b/.test(line)) rec.molType = 'Protein'; section = 'LOCUS'; continue; }
+        if (/^DEFINITION/.test(line)) { rec.description = line.slice(12).trim(); section = 'DEF'; continue; }
+        if (/^\s+ORGANISM/.test(line)) { rec.organism = line.replace(/^\s+ORGANISM\s+/, '').trim(); continue; }
+        if (/^FEATURES/.test(line)) { section = 'FEAT'; continue; }
+        if (/^ORIGIN/.test(line)) { section = 'SEQ'; continue; }
+        if (/^[A-Z]/.test(line)) { section = /^DEFINITION/.test(line) ? 'DEF' : 'OTHER'; continue; }
+        if (section === 'DEF' && /^\s{12}/.test(line)) { rec.description += ' ' + line.trim(); continue; }
+        if (section === 'FEAT') {
+          const key = line.substr(5, 16).trim();
+          if (key && line[5] !== ' ') {
+            const loc = parseLocation(line.slice(21).trim());
+            feat = loc ? { type: key, ...loc, qualifiers: {}, _loc: line.slice(21).trim() } : null;
+            if (feat) rec.annotations.push(feat); lastQual = null;
+          } else if (feat) {
+            const t = line.trim();
+            const qm = t.match(/^\/([\w-]+)(?:=(.*))?$/);
+            if (qm) { lastQual = qm[1]; feat.qualifiers[lastQual] = (qm[2] || '').replace(/^"|"$/g, ''); }
+            else if (lastQual) feat.qualifiers[lastQual] += ' ' + t.replace(/"$/g, '');
+            else if (!t.startsWith('/')) { feat._loc += t; Object.assign(feat, parseLocation(feat._loc)); }
+          }
+        }
+        if (section === 'SEQ') rec.seq += line.replace(/[\s\d\/]/g, '');
+      }
+      rec.seq = rec.seq.toUpperCase();
+      rec.molType = rec.molType || guessMolType(rec.seq);
+      rec.annotations = rec.annotations.filter(a => a.type !== 'source' || rec.annotations.length === 1).map(a => {
+        const q = a.qualifiers; const name = q.label || q.gene || q.product || q.locus_tag || q.note || a.type;
+        return { name: String(name).slice(0, 80), type: a.type, start: a.start, end: a.end, strand: a.strand, qualifiers: q };
+      }).filter(a => a.type !== 'source');
+      recs.push(rec);
+    }
+    return recs;
+  }
+  function detectAndParse(text, filename = '') {
+    const t = text.trimStart();
+    if (t.startsWith('LOCUS')) return { kind: 'genbank', records: parseGenBank(text) };
+    if (t.startsWith('>')) return { kind: 'fasta', records: parseFasta(text) };
+    if (t.startsWith('@')) return { kind: 'fastq', records: parseFastq(text) };
+    if (t.startsWith('(') && t.trimEnd().endsWith(';')) return { kind: 'newick', tree: parseNewick(t) };
+    const seq = clean(t, guessMolType(t.replace(/\s/g, '')) === 'Protein');
+    const base = filename.replace(/\.[^.]+$/, '') || 'Pasted sequence';
+    return { kind: 'raw', records: seq ? [{ name: base, description: '', seq, molType: guessMolType(seq) }] : [] };
+  }
+
+  // ---------- writers ----------
+  function wrap(s, w = 70) { const o = []; for (let i = 0; i < s.length; i += w) o.push(s.slice(i, i + w)); return o.join('\n'); }
+  function toFasta(name, seq, desc = '') { return '>' + name.replace(/\s+/g, '_') + (desc ? ' ' + desc : '') + '\n' + wrap(ungap(seq)) + '\n'; }
+  function toGenBank(d) {
+    const seq = ungap(d.seq).toLowerCase();
+    const date = new Date(d.modified || Date.now()).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-').toUpperCase();
+    let o = `LOCUS       ${(d.name.replace(/\s+/g, '_') + '                ').slice(0, 16)} ${String(seq.length).padStart(11)} ${d.molType === 'Protein' ? 'aa' : 'bp'}    ${d.molType === 'Protein' ? '      ' : 'DNA   '}  ${(d.topology || 'linear').padEnd(8)} SYN ${date}\n`;
+    o += `DEFINITION  ${d.description || d.name}.\n`;
+    if (d.organism) o += `SOURCE      ${d.organism}\n  ORGANISM  ${d.organism}\n`;
+    o += 'FEATURES             Location/Qualifiers\n';
+    o += `     source          1..${seq.length}\n`;
+    for (const a of d.annotations || []) {
+      let loc = `${a.start + 1}..${a.end}`; if (a.strand < 0) loc = `complement(${loc})`;
+      o += `     ${a.type.padEnd(16)}${loc}\n`;
+      o += `                     /label="${a.name}"\n`;
+      for (const [k, v] of Object.entries(a.qualifiers || {})) if (k !== 'label') o += `                     /${k}="${String(v).replace(/"/g, "'")}"\n`;
+    }
+    o += 'ORIGIN\n';
+    for (let i = 0; i < seq.length; i += 60) {
+      let line = String(i + 1).padStart(9);
+      for (let j = 0; j < 60 && i + j < seq.length; j += 10) line += ' ' + seq.slice(i + j, i + j + 10);
+      o += line + '\n';
+    }
+    return o + '//\n';
+  }
+
+  // ---------- pairwise alignment (Gotoh; global / semiglobal / overlap / local) ----------
+  function align(a, b, o = {}) {
+    const mode = o.mode || 'global';
+    const MA = o.match ?? 5, MI = o.mismatch ?? -4, GO = o.gapOpen ?? -12, GE = o.gapExtend ?? -2;
+    const n = a.length, m = b.length, W = m + 1, NEG = -1e12;
+    if (!o.band && (n + 1) * W > (o.maxCells || 9e7)) throw new Error(`Sequences too long for full alignment (${n.toLocaleString()} × ${m.toLocaleString()}). Try Map to Reference instead.`);
+    const A = a.toUpperCase(), Bs = b.toUpperCase();
+    const ac = new Uint8Array(n), bc = new Uint8Array(m);
+    for (let i = 0; i < n; i++) ac[i] = A.charCodeAt(i); for (let j = 0; j < m; j++) bc[j] = Bs.charCodeAt(j);
+    const protein = o.protein, band = o.band ? Math.max(8, Math.round(o.band)) : 0, dOff = Math.round(o.diag || 0);
+    if (band && mode !== 'local' && mode !== 'overlap' && mode !== 'semiglobal') throw new Error('band requires local/overlap/semiglobal');
+    const freeB = mode !== 'global', freeA = mode === 'overlap' || mode === 'local', local = mode === 'local';
+    const TW = band ? 2 * band + 1 : W, RB = i => (band ? i * TW - i - dOff + band : i * W);
+    const tb = new Uint8Array((n + 1) * TW);
+    let pM = new Float64Array(W), pX = new Float64Array(W), pY = new Float64Array(W);
+    let cM = new Float64Array(W), cX = new Float64Array(W), cY = new Float64Array(W);
+    pM[0] = 0; pX[0] = NEG; pY[0] = NEG;
+    for (let j = 1; j <= m; j++) { pX[j] = NEG; if (freeB) { pM[j] = 0; pY[j] = NEG; } else { pM[j] = NEG; pY[j] = GO + GE * j; tb[j] = (j === 1 ? 0 : 2) << 4; } }
+    let best = NEG, bi = n, bj = m, bs = 0;
+    const consider = (v, i, j, s) => { if (v > best) { best = v; bi = i; bj = j; bs = s; } };
+    if (mode === 'overlap') for (let j = 0; j <= m; j++) { /* row 0 contributes nothing */ }
+    const N = 78, X = 88, GAP = 45;
+    for (let i = 1; i <= n; i++) {
+      if (freeA) { cM[0] = 0; cX[0] = NEG; cY[0] = NEG; }
+      else { cM[0] = NEG; cY[0] = NEG; cX[0] = GO + GE * i; if (!band) tb[i * W] = (i === 1 ? 0 : 1) << 2; }
+      const ai = ac[i - 1], row = RB(i);
+      let jlo = 1, jhi = m;
+      if (band) { jlo = Math.max(1, i + dOff - band); jhi = Math.min(m, i + dOff + band); if (jlo > 1) { cM[jlo - 1] = freeA && jlo - 1 === 0 ? 0 : NEG; cX[jlo - 1] = NEG; cY[jlo - 1] = NEG; } if (jhi < m) { cM[jhi + 1] = NEG; cX[jhi + 1] = NEG; cY[jhi + 1] = NEG; } if (jlo > jhi) { let t = pM; pM = cM; cM = t; t = pX; pX = cX; cX = t; t = pY; pY = cY; cY = t; continue; } }
+      for (let j = jlo; j <= jhi; j++) {
+        const bj_ = bc[j - 1];
+        let s;
+        if (ai === bj_ && ai !== N && ai !== X) s = MA;
+        else if (!protein && (ai === N || bj_ === N || ai === GAP || bj_ === GAP)) s = -1;
+        else s = MI;
+        // M
+        let dm = pM[j - 1], mk = 0;
+        if (pX[j - 1] > dm) { dm = pX[j - 1]; mk = 1; }
+        if (pY[j - 1] > dm) { dm = pY[j - 1]; mk = 2; }
+        if (local && dm < 0) { dm = 0; mk = 3; }
+        const vM = dm + s;
+        // X: consume a (gap in b) from row above
+        let vX = pM[j] + GO + GE, xk = 0;
+        const xe = pX[j] + GE; if (xe > vX) { vX = xe; xk = 1; }
+        const xy = pY[j] + GO + GE; if (xy > vX) { vX = xy; xk = 2; }
+        // Y: consume b (gap in a) from left
+        let vY = cM[j - 1] + GO + GE, yk = 0;
+        const ye = cY[j - 1] + GE; if (ye > vY) { vY = ye; yk = 2; }
+        const yx = cX[j - 1] + GO + GE; if (yx > vY) { vY = yx; yk = 1; }
+        cM[j] = vM; cX[j] = vX; cY[j] = vY;
+        tb[row + j] = mk | (xk << 2) | (yk << 4);
+        if (local) consider(vM, i, j, 0);
+      }
+      if (mode === 'semiglobal' && i === n) for (let j = band ? jlo : 0; j <= jhi; j++) { consider(cM[j], i, j, 0); consider(cX[j], i, j, 1); }
+      if (mode === 'overlap') {
+        if (i === n) for (let j = jlo; j <= jhi; j++) { consider(cM[j], i, j, 0); consider(cX[j], i, j, 1); consider(cY[j], i, j, 2); }
+        if (jhi === m) { consider(cM[m], i, m, 0); consider(cX[m], i, m, 1); consider(cY[m], i, m, 2); }
+      }
+      let t = pM; pM = cM; cM = t; t = pX; pX = cX; cX = t; t = pY; pY = cY; cY = t;
+    }
+    if (mode === 'global') { bi = n; bj = m; best = pM[m]; bs = 0; if (pX[m] > best) { best = pX[m]; bs = 1; } if (pY[m] > best) { best = pY[m]; bs = 2; } }
+    // traceback
+    let i = bi, j = bj, st = bs; const ra = [], rb = [];
+    const aEnd = i, bEnd = j;
+    while (i > 0 || j > 0) {
+      if (i === 0) { if (freeB) break; ra.push('-'); rb.push(b[j - 1]); j--; continue; }
+      if (j === 0) { if (freeA) break; ra.push(a[i - 1]); rb.push('-'); i--; continue; }
+      const t = tb[RB(i) + j];
+      if (st === 0) { const pm = t & 3; ra.push(a[i - 1]); rb.push(b[j - 1]); i--; j--; if (pm === 3) break; st = pm; }
+      else if (st === 1) { const px = (t >> 2) & 3; ra.push(a[i - 1]); rb.push('-'); i--; st = px; }
+      else { const py = (t >> 4) & 3; ra.push('-'); rb.push(b[j - 1]); j--; st = py; }
+    }
+    const alA = ra.reverse().join(''), alB = rb.reverse().join('');
+    let match = 0; for (let k = 0; k < alA.length; k++) if (alA[k] === alB[k] && alA[k] !== '-') match++;
+    return { alA, alB, score: best, aStart: i, aEnd, bStart: j, bEnd, identity: alA.length ? match / alA.length : 0, matches: match };
+  }
+
+  // ---------- k-mer seeding ----------
+  function kmerIndex(s, k) {
+    const idx = new Map(); s = s.toUpperCase();
+    for (let i = 0; i + k <= s.length; i++) { const km = s.substr(i, k); if (km.includes('N') || km.includes('-')) continue; const l = idx.get(km); if (l) { if (l.length < 64) l.push(i); } else idx.set(km, [i]); }
+    return idx;
+  }
+  function bestDiagonal(idx, q, k, step = 3) {
+    const votes = new Map(); q = q.toUpperCase();
+    for (let i = 0; i + k <= q.length; i += step) { const l = idx.get(q.substr(i, k)); if (!l) continue; for (const p of l) { const d = Math.round((p - i) / 8); votes.set(d, (votes.get(d) || 0) + 1); } }
+    let bd = 0, bv = 0;
+    for (const [d, v] of votes) { const tot = v + (votes.get(d - 1) || 0) + (votes.get(d + 1) || 0); if (tot > bv) { bv = tot; bd = d; } }
+    return { diag: bd * 8, votes: bv };
+  }
+
+  // ---------- read mapping & alignment assembly ----------
+  // mapped: {name, strand, seq (oriented read), refStart, alRead, alRef}
+  function mapRead(ref, idx, read, opt) {
+    const k = opt.k || 12;
+    const f = bestDiagonal(idx, read, k), rc = revcomp(read), r = bestDiagonal(idx, rc, k);
+    const use = r.votes > f.votes ? { s: rc, d: r, strand: -1 } : { s: read, d: f, strand: 1 };
+    if (use.d.votes < (opt.minVotes || 3)) return null;
+    const pad = Math.max(40, Math.round(use.s.length * 0.1));
+    const ws = Math.max(0, use.d.diag - pad), we = Math.min(ref.length, use.d.diag + use.s.length + pad);
+    const al = align(use.s, ref.slice(ws, we), { mode: 'semiglobal', ...opt.scoring, band: pad + 40, diag: use.d.diag - ws });
+    // trim unaligned soft-clips at read ends (leading/trailing insertions longer than 15)
+    if (al.identity < (opt.minIdentity ?? 0.8)) return null;
+    return { strand: use.strand, seq: use.s, refStart: ws + al.bStart, alRead: al.alA, alRef: al.alB, identity: al.identity };
+  }
+  function buildAlignment(refSeq, mapped) {
+    const L = refSeq.length;
+    const maxIns = new Int32Array(L + 1); // index p+1 → insertion after ref pos p
+    const parsed = mapped.map(mr => {
+      const base = new Map(), ins = new Map(); let p = mr.refStart - 1;
+      for (let k = 0; k < mr.alRef.length; k++) {
+        if (mr.alRef[k] !== '-') { p++; base.set(p, mr.alRead[k]); }
+        else ins.set(p, (ins.get(p) || '') + mr.alRead[k]);
+      }
+      for (const [q, s] of ins) if (s.length > maxIns[q + 1]) maxIns[q + 1] = s.length;
+      return { ...mr, base, ins, first: mr.refStart, last: p };
+    });
+    const colOf = new Int32Array(L); let c = maxIns[0];
+    for (let p = 0; p < L; p++) { colOf[p] = c; c += 1 + maxIns[p + 1]; }
+    const ncols = c;
+    const insStart = p => (p < 0 ? 0 : colOf[p] + 1);
+    let refRow = '-'.repeat(maxIns[0]);
+    for (let p = 0; p < L; p++) refRow += refSeq[p] + '-'.repeat(maxIns[p + 1]);
+    const rows = parsed.map(r => {
+      let out = '', start;
+      const hasLead = r.ins.has(r.first - 1);
+      if (hasLead) { start = insStart(r.first - 1); out += r.ins.get(r.first - 1).padEnd(maxIns[r.first], '-'); }
+      else start = colOf[r.first] ?? 0;
+      for (let p = r.first; p <= r.last; p++) {
+        out += r.base.get(p) ?? '-';
+        const w = maxIns[p + 1];
+        if (w && (p < r.last || r.ins.has(p))) out += (r.ins.get(p) || '').padEnd(w, '-');
+      }
+      return { name: r.name, start, seq: out, strand: r.strand };
+    });
+    return { refRow, rows, ncols, colOf };
+  }
+  function mapToReference(refName, refSeq, reads, opt = {}) {
+    const idx = kmerIndex(refSeq, opt.k || 12);
+    const mapped = [], unmapped = [];
+    for (const rd of reads) {
+      const m = mapRead(refSeq, idx, rd.seq, opt);
+      if (m) mapped.push({ ...m, name: rd.name }); else unmapped.push(rd.name);
+    }
+    const res = buildAlignment(refSeq, mapped);
+    return { ...res, unmapped, mapped };
+  }
+  function multipleAlign(seqs, opt = {}) { // center-star
+    if (seqs.length < 2) throw new Error('Select at least two sequences to align.');
+    const K = 8, profiles = seqs.map(s => { const set = new Set(); const u = s.seq.toUpperCase(); for (let i = 0; i + K <= u.length; i++) set.add(u.substr(i, K)); return set; });
+    let ci = 0, bestSum = -1;
+    profiles.forEach((p, i) => { let sum = 0; profiles.forEach((q, j) => { if (i !== j) { let sh = 0; for (const x of p) if (q.has(x)) sh++; sum += sh / Math.max(1, Math.min(p.size, q.size)); } }); if (sum > bestSum) { bestSum = sum; ci = i; } });
+    const center = seqs[ci];
+    const mapped = [];
+    seqs.forEach((s, i) => {
+      if (i === ci) return;
+      const al = align(s.seq, center.seq, { mode: 'global', protein: opt.protein, ...(opt.scoring || {}) });
+      mapped.push({ name: s.name, strand: 1, seq: s.seq, refStart: 0, alRead: al.alA, alRef: al.alB, _i: i });
+    });
+    const res = buildAlignment(center.seq, mapped);
+    const rows = new Array(seqs.length);
+    rows[ci] = { name: center.name, start: 0, seq: res.refRow, strand: 1 };
+    res.rows.forEach((r, k) => { const full = '-'.repeat(r.start) + r.seq; rows[mapped[k]._i] = { name: r.name, start: 0, seq: full.padEnd(res.ncols, '-'), strand: 1 }; });
+    return { rows, ncols: res.ncols, centerIndex: ci };
+  }
+  function deNovoAssemble(reads, opt = {}) {
+    const pool = reads.map(r => ({ ...r })).sort((x, y) => y.seq.length - x.seq.length);
+    const contigs = [];
+    while (pool.length) {
+      let contig = pool.shift().seq; let grew = true;
+      while (grew && pool.length) {
+        grew = false;
+        const idx = kmerIndex(contig, 12);
+        for (let r = 0; r < pool.length; r++) {
+          for (const [s] of [[pool[r].seq], [revcomp(pool[r].seq)]]) {
+            const d = bestDiagonal(idx, s, 12);
+            if (d.votes < 4) continue;
+            const ws = Math.max(0, d.diag - 60), we = Math.min(contig.length, d.diag + s.length + 60);
+            const al = align(s, contig.slice(ws, we), { mode: 'overlap', band: 120, diag: d.diag - ws });
+            const ovl = al.aEnd - al.aStart;
+            if (ovl < (opt.minOverlap || 40) || al.identity < (opt.minIdentity || 0.85)) continue;
+            let changed = false;
+            if (al.aStart > 0 && ws + al.bStart === 0) { contig = s.slice(0, al.aStart) + contig; changed = true; }
+            if (al.aEnd < s.length && ws + al.bEnd === contig.length - (changed ? al.aStart : 0)) { contig += s.slice(al.aEnd); changed = true; }
+            pool.splice(r, 1); r--; grew = true; break;
+          }
+          if (grew) break;
+        }
+      }
+      contigs.push(contig);
+    }
+    return contigs;
+  }
+
+  // ---------- alignment statistics ----------
+  function columnCounts(rows, ncols) {
+    const cnt = Array.from({ length: ncols }, () => ({}));
+    const cover = new Int32Array(ncols);
+    for (const r of rows) {
+      const s = r.seq.toUpperCase();
+      for (let k = 0; k < s.length; k++) { const c = r.start + k; if (c >= ncols) break; const ch = s[k]; if (ch === ' ') continue; cover[c]++; cnt[c][ch] = (cnt[c][ch] || 0) + 1; }
+    }
+    return { cnt, cover };
+  }
+  function consensus(rows, ncols, opt = {}) {
+    const { cnt, cover } = columnCounts(rows, ncols);
+    const thr = opt.threshold ?? 0;
+    let seq = '';
+    const coverage = new Int32Array(ncols), identity = new Float32Array(ncols);
+    let identical = 0, pairSame = 0, pairTot = 0, covered = 0;
+    for (let c = 0; c < ncols; c++) {
+      const o = cnt[c]; let best = '-', bv = -1, tot = 0;
+      for (const k in o) { tot += o[k]; if (k !== '-' && k !== 'N') coverage[c] += o[k]; if (o[k] > bv || (o[k] === bv && k !== '-')) { bv = o[k]; best = k; } }
+      if (!tot) { seq += opt.noCoverage ?? 'N'; identity[c] = 0; continue; }
+      covered++;
+      if (thr && bv / tot < thr) best = 'N';
+      seq += best;
+      identity[c] = bv / tot;
+      const keys = Object.keys(o);
+      if (keys.length === 1 && keys[0] !== '-') identical++;
+      if (tot > 1) {
+        const gaps = o['-'] || 0; let same = 0;
+        for (const k in o) if (k !== '-') same += o[k] * (o[k] - 1) / 2;
+        const t = tot * (tot - 1) / 2 - gaps * (gaps - 1) / 2; pairSame += same; pairTot += t;
+      }
+    }
+    return { seq, coverage, identity, pctIdenticalSites: covered ? identical / covered : 0, pctPairwise: pairTot ? pairSame / pairTot : 1 };
+  }
+
+  // ---------- distances & trees ----------
+  function distanceMatrix(rows, model = 'JC69') {
+    const n = rows.length, D = Array.from({ length: n }, () => new Float64Array(n));
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = rows[i].seq.toUpperCase(), b = rows[j].seq.toUpperCase(); let diff = 0, sites = 0;
+      const L = Math.min(a.length, b.length);
+      for (let k = 0; k < L; k++) { const x = a[k], y = b[k]; if (x === '-' || y === '-' || x === ' ' || y === ' ' || x === 'N' || y === 'N') continue; sites++; if (x !== y) diff++; }
+      let p = sites ? diff / sites : 1, d = p;
+      if (model === 'JC69') d = p >= 0.749 ? 5 : -0.75 * Math.log(1 - (4 / 3) * p);
+      D[i][j] = D[j][i] = d;
+    }
+    return D;
+  }
+  function neighborJoining(names, D0) {
+    let nodes = names.map(n => ({ name: n, children: [], length: 0 }));
+    let D = D0.map(r => Array.from(r));
+    while (nodes.length > 2) {
+      const n = nodes.length, R = D.map(r => r.reduce((s, v) => s + v, 0));
+      let bi = 0, bj = 1, bq = Infinity;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { const q = (n - 2) * D[i][j] - R[i] - R[j]; if (q < bq) { bq = q; bi = i; bj = j; } }
+      const dij = D[bi][bj];
+      const li = Math.max(0, dij / 2 + (R[bi] - R[bj]) / (2 * (n - 2))), lj = Math.max(0, dij - li);
+      nodes[bi].length = li; nodes[bj].length = lj;
+      const u = { name: '', children: [nodes[bi], nodes[bj]], length: 0 };
+      const newRow = [];
+      for (let k = 0; k < n; k++) if (k !== bi && k !== bj) newRow.push((D[bi][k] + D[bj][k] - dij) / 2);
+      const keep = [...Array(n).keys()].filter(k => k !== bi && k !== bj);
+      D = keep.map((a, x) => [...keep.map(b => D[a][b]), newRow[x]]);
+      D.push([...newRow, 0]);
+      nodes = [...keep.map(k => nodes[k]), u];
+    }
+    if (nodes.length === 2) { const d = D[0][1]; nodes[0].length = d / 2; nodes[1].length = d / 2; return { name: '', children: nodes, length: 0 }; }
+    return nodes[0];
+  }
+  function upgma(names, D0) {
+    let cl = names.map(n => ({ node: { name: n, children: [], length: 0 }, size: 1, h: 0 }));
+    let D = D0.map(r => Array.from(r));
+    while (cl.length > 1) {
+      let bi = 0, bj = 1, bd = Infinity;
+      for (let i = 0; i < cl.length; i++) for (let j = i + 1; j < cl.length; j++) if (D[i][j] < bd) { bd = D[i][j]; bi = i; bj = j; }
+      const h = bd / 2, a = cl[bi], b = cl[bj];
+      a.node.length = Math.max(0, h - a.h); b.node.length = Math.max(0, h - b.h);
+      const nc = { node: { name: '', children: [a.node, b.node], length: 0 }, size: a.size + b.size, h };
+      const keep = [...cl.keys()].filter(k => k !== bi && k !== bj);
+      const nr = keep.map(k => (D[bi][k] * a.size + D[bj][k] * b.size) / (a.size + b.size));
+      D = keep.map((x, i) => [...keep.map(y => D[x][y]), nr[i]]); D.push([...nr, 0]);
+      cl = [...keep.map(k => cl[k]), nc];
+    }
+    return cl[0].node;
+  }
+  function toNewick(t) {
+    const f = n => (n.children.length ? '(' + n.children.map(f).join(',') + ')' : n.name.replace(/[\s(),:;]/g, '_')) + (n.length != null ? ':' + n.length.toFixed(5) : '');
+    return f(t) + ';';
+  }
+  function parseNewick(s) {
+    let i = 0; s = s.trim();
+    function node() {
+      const n = { name: '', children: [], length: 0 };
+      if (s[i] === '(') { i++; n.children.push(node()); while (s[i] === ',') { i++; n.children.push(node()); } i++; }
+      let nm = ''; while (i < s.length && !',():;'.includes(s[i])) nm += s[i++]; n.name = nm.trim().replace(/_/g, ' ');
+      if (s[i] === ':') { i++; let l = ''; while (i < s.length && !',();'.includes(s[i])) l += s[i++]; n.length = parseFloat(l) || 0; }
+      return n;
+    }
+    return node();
+  }
+  function leaves(t) { return t.children.length ? t.children.flatMap(leaves) : [t]; }
+
+  // ---------- restriction enzymes ----------
+  const ENZYMES = [
+    ['AatII', 'GACGTC', 5], ['AgeI', 'ACCGGT', 1], ['ApaI', 'GGGCCC', 5], ['AscI', 'GGCGCGCC', 2], ['AvrII', 'CCTAGG', 1], ['BamHI', 'GGATCC', 1], ['BglII', 'AGATCT', 1], ['BsrGI', 'TGTACA', 1], ['ClaI', 'ATCGAT', 2], ['EagI', 'CGGCCG', 1], ['EcoRI', 'GAATTC', 1], ['EcoRV', 'GATATC', 3], ['HindIII', 'AAGCTT', 1], ['HpaI', 'GTTAAC', 3], ['KpnI', 'GGTACC', 5], ['MluI', 'ACGCGT', 1], ['NcoI', 'CCATGG', 1], ['NdeI', 'CATATG', 2], ['NheI', 'GCTAGC', 1], ['NotI', 'GCGGCCGC', 2], ['NsiI', 'ATGCAT', 5], ['PacI', 'TTAATTAA', 5], ['PstI', 'CTGCAG', 5], ['PvuI', 'CGATCG', 4], ['PvuII', 'CAGCTG', 3], ['SacI', 'GAGCTC', 5], ['SacII', 'CCGCGG', 4], ['SalI', 'GTCGAC', 1], ['ScaI', 'AGTACT', 3], ['SmaI', 'CCCGGG', 3], ['SpeI', 'ACTAGT', 1], ['SphI', 'GCATGC', 5], ['StuI', 'AGGCCT', 3], ['XbaI', 'TCTAGA', 1], ['XhoI', 'CTCGAG', 1], ['XmaI', 'CCCGGG', 1], ['DpnII', 'GATC', 0], ['HaeIII', 'GGCC', 2], ['MspI', 'CCGG', 1], ['TaqI', 'TCGA', 1],
+  ].map(([name, site, cut]) => ({ name, site, cut }));
+  function findSites(seq, circular, enzymes = ENZYMES) {
+    const s = ungap(seq).toUpperCase(), L = s.length, res = [];
+    for (const e of enzymes) {
+      const ext = circular ? s + s.slice(0, e.site.length - 1) : s;
+      let i = ext.indexOf(e.site);
+      while (i >= 0) { if (i < L) res.push({ enzyme: e.name, pos: i, cut: (i + e.cut) % L, site: e.site }); i = ext.indexOf(e.site, i + 1); }
+    }
+    return res;
+  }
+  function digest(seq, circular, enzymeNames) {
+    const L = ungap(seq).length;
+    const en = ENZYMES.filter(e => enzymeNames.includes(e.name));
+    const cuts = [...new Set(findSites(seq, circular, en).map(s => s.cut))].sort((a, b) => a - b);
+    if (!cuts.length) return { cuts, fragments: [{ start: 0, end: L, length: L }] };
+    const fr = [];
+    if (circular) { for (let i = 0; i < cuts.length; i++) { const a = cuts[i], b = cuts[(i + 1) % cuts.length]; const len = cuts.length === 1 ? L : (b - a + L) % L; fr.push({ start: a, end: b, length: len }); } }
+    else { let prev = 0; for (const c of cuts) { if (c > prev) fr.push({ start: prev, end: c, length: c - prev }); prev = c; } if (L > prev) fr.push({ start: prev, end: L, length: L - prev }); }
+    return { cuts, fragments: fr };
+  }
+
+  // ---------- ORFs, motifs, primers ----------
+  function findORFs(seq, circular, minAA = 100, requireATG = true) {
+    const s = ungap(seq).toUpperCase().replace(/U/g, 'T'), L = s.length, out = [];
+    for (const strand of [1, -1]) {
+      const t = strand === 1 ? s : revcomp(s);
+      for (let f = 0; f < 3; f++) {
+        let start = -1;
+        for (let i = f; i + 3 <= L; i += 3) {
+          const cod = t.substr(i, 3), aa = CODE[cod];
+          if (start < 0 && (!requireATG || cod === 'ATG') && aa !== '*') start = i;
+          if (aa === '*' && start >= 0) {
+            const len = (i - start) / 3;
+            if (len >= minAA) { const a = start, b = i + 3; out.push(strand === 1 ? { start: a, end: b, strand } : { start: L - b, end: L - a, strand }); }
+            start = -1;
+          }
+        }
+      }
+    }
+    return out.sort((x, y) => x.start - y.start);
+  }
+  const IUPAC = { A: 'A', C: 'C', G: 'G', T: '[TU]', U: '[TU]', R: '[AG]', Y: '[CTU]', S: '[CG]', W: '[ATU]', K: '[GTU]', M: '[AC]', B: '[CGTU]', D: '[AGTU]', H: '[ACTU]', V: '[ACG]', N: '.' };
+  function findMotif(seq, motif, opt = {}) {
+    const s = seq.toUpperCase(), q = motif.toUpperCase().replace(/\s/g, ''); if (!q) return [];
+    const out = [];
+    const build = m => new RegExp(m.split('').map(c => (opt.protein ? c.replace(/[^A-Z*]/g, '\\$&') : IUPAC[c] || c.replace(/[^A-Z]/g, '\\$&'))).join(''), 'g');
+    const scan = (re, strand) => { let m; re.lastIndex = 0; while ((m = re.exec(s))) { out.push({ start: m.index, end: m.index + m[0].length, strand }); re.lastIndex = m.index + 1; } };
+    if (opt.mismatches) {
+      const k = opt.mismatches, test = (pat, strand) => { for (let i = 0; i + pat.length <= s.length; i++) { let mm = 0; for (let j = 0; j < pat.length && mm <= k; j++) if (s[i + j] !== pat[j] && pat[j] !== 'N') mm++; if (mm <= k) out.push({ start: i, end: i + pat.length, strand, mismatches: mm }); } };
+      test(q, 1); if (opt.bothStrands && !opt.protein) test(revcomp(q), -1);
+    } else { scan(build(q), 1); if (opt.bothStrands && !opt.protein) { const rc = revcomp(q); if (rc !== q) scan(build(rc), -1); } }
+    return out.sort((a, b) => a.start - b.start);
+  }
+  function selfComp3(p) { // max consecutive complementarity of 3' end against the primer itself
+    const rc = revcomp(p), tail = p.slice(-6); let best = 0;
+    for (let k = 6; k >= 3; k--) if (rc.includes(tail.slice(-k))) { best = k; break; }
+    return best;
+  }
+  function primerScore(p, opt) {
+    const t = tm(p), g = gc(p) * 100; let pen = Math.abs(t - opt.tmOpt);
+    if (g < opt.gcMin) pen += (opt.gcMin - g) / 2; if (g > opt.gcMax) pen += (g - opt.gcMax) / 2;
+    const end = p.slice(-5).replace(/[AT]/g, '').length; if (end < 1 || end > 3) pen += 2; if (!/[GC]$/.test(p)) pen += 1;
+    if (/(A{5,}|C{5,}|G{5,}|T{5,})/.test(p)) pen += 3;
+    pen += selfComp3(p);
+    return { tm: t, gc: g, pen };
+  }
+  function designPrimers(seq, opt) {
+    const s = ungap(seq).toUpperCase(); const L = s.length;
+    opt = { lenMin: 18, lenMax: 25, tmMin: 52, tmMax: 65, tmOpt: 60, gcMin: 40, gcMax: 60, prodMin: 200, prodMax: 1000, targetStart: 0, targetEnd: L, ...opt };
+    const fw = [], rv = [];
+    const fLo = Math.max(0, opt.targetEnd - opt.prodMax), fHi = Math.min(opt.targetStart, L - opt.lenMin);
+    for (let i = fLo; i <= fHi; i++) for (let len = opt.lenMin; len <= opt.lenMax && i + len <= L; len++) {
+      const p = s.substr(i, len); if (/[^ACGT]/.test(p)) continue; const sc = primerScore(p, opt); if (sc.tm < opt.tmMin || sc.tm > opt.tmMax) continue; fw.push({ start: i, end: i + len, seq: p, ...sc });
+    }
+    const rLo = Math.max(opt.targetEnd, opt.lenMin), rHi = Math.min(L, opt.targetStart + opt.prodMax);
+    for (let e = rLo; e <= rHi; e++) for (let len = opt.lenMin; len <= opt.lenMax && e - len >= 0; len++) {
+      const p = revcomp(s.slice(e - len, e)); if (/[^ACGT]/.test(p)) continue; const sc = primerScore(p, opt); if (sc.tm < opt.tmMin || sc.tm > opt.tmMax) continue; rv.push({ start: e - len, end: e, seq: p, ...sc });
+    }
+    fw.sort((a, b) => a.pen - b.pen); rv.sort((a, b) => a.pen - b.pen);
+    const pairs = [];
+    for (const f of fw.slice(0, 80)) for (const r of rv.slice(0, 80)) {
+      const prod = r.end - f.start; if (prod < opt.prodMin || prod > opt.prodMax) continue;
+      const dTm = Math.abs(f.tm - r.tm); pairs.push({ f, r, product: prod, pen: f.pen + r.pen + dTm * 0.8 });
+    }
+    pairs.sort((a, b) => a.pen - b.pen);
+    const uniq = []; for (const p of pairs) { if (uniq.some(u => Math.abs(u.f.start - p.f.start) < 4 && Math.abs(u.r.end - p.r.end) < 4)) continue; uniq.push(p); if (uniq.length >= 5) break; }
+    return uniq;
+  }
+
+  // ---------- local similarity search ----------
+  function similaritySearch(query, targets, opt = {}) {
+    const k = opt.k || 11, hits = [];
+    const qU = ungap(query).toUpperCase();
+    for (const t of targets) {
+      const tS = ungap(t.seq).toUpperCase(); if (tS.length < k || qU.length < k) continue;
+      const idx = kmerIndex(tS, k);
+      const qr = revcomp(qU), df = bestDiagonal(idx, qU, k, 2), dr = bestDiagonal(idx, qr, k, 2);
+      for (const [qs, strand, d] of [[qU, 1, df], [qr, -1, dr]]) {
+        if (d.votes < 2 || d.votes < 0.5 * Math.max(df.votes, dr.votes)) continue;
+        const pad = 50, ws = Math.max(0, d.diag - pad), we = Math.min(tS.length, d.diag + qs.length + pad);
+        const al = align(qs, tS.slice(ws, we), { mode: 'local', band: 40 + qs.length * 0.015, diag: d.diag - ws });
+        const len = al.alA.length; if (len < 20) continue;
+        hits.push({ docId: t.docId, rowIndex: t.rowIndex, name: t.name, strand, score: al.score, identity: al.identity, alignLength: len, qStart: strand === 1 ? al.aStart : qU.length - al.aEnd, qEnd: strand === 1 ? al.aEnd : qU.length - al.aStart, tStart: ws + al.bStart, tEnd: ws + al.bEnd, coverage: (al.aEnd - al.aStart) / qU.length, alA: al.alA, alB: al.alB });
+      }
+    }
+    // keep best strand per target
+    const byT = new Map(); for (const h of hits) { const key = h.docId + ':' + h.rowIndex; if (!byT.has(key) || byT.get(key).score < h.score) byT.set(key, h); }
+    return [...byT.values()].sort((a, b) => b.score - a.score);
+  }
+
+  // ---------- seeded random ----------
+  function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, findORFs, findMotif, designPrimers, similaritySearch, rng };
+})();
+if (typeof module !== 'undefined') module.exports = Bio;

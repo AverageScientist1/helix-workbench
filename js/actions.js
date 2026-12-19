@@ -1,0 +1,449 @@
+/* Helix Workbench — commands */
+'use strict';
+(() => {
+  const { $, $$, S, F, cmd, run, toast, dialog, confirmDlg, showText, copyText, busy, selDocs, curDoc, curSeqDoc, seqRecords, addDocs, afterChange, targetFolder } = App;
+  const esc = Views.esc, fmt = Views.fmt;
+  const V = () => App.viewer;
+  const has = n => () => S.sel.length >= n;
+  const seqDocs = () => selDocs().filter(d => d.type === 'sequence');
+  const dnaDocs = () => seqDocs().filter(d => d.molType !== 'Protein');
+  const protDocs = () => seqDocs().filter(d => d.molType === 'Protein');
+  const alnDoc = () => { const d = curDoc(); return d && d.type === 'alignment' ? d : null; };
+  const vsel = () => { const v = V(); const i = v?.selectionInfo(); return i && i.cols > 0 ? i : null; };
+  const now = () => new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const mirror = (anns, L) => (anns || []).map(a => ({ ...a, start: L - a.end, end: L - a.start, strand: -(a.strand || 1) }));
+  const inRegion = (anns, s, e) => (anns || []).filter(a => a.start >= s && a.end <= e).map(a => ({ ...a, start: a.start - s, end: a.end - s }));
+  const scoring = () => ({ match: S.align.match, mismatch: S.align.mismatch, gapOpen: S.align.gapOpen, gapExtend: S.align.gapExtend });
+  const rec2doc = (r, extra = {}) => ({ type: 'sequence', name: r.name, seq: r.seq, molType: r.molType || Bio.guessMolType(r.seq), topology: r.topology || 'linear', annotations: r.annotations || [], description: r.description || '', ...extra });
+
+  // ============ File ============
+  cmd('newFolder', 'New Folder…', () => dialog({ title: 'New Folder', body: F.text('name', 'Folder name', 'New folder') + F.note(`Created inside <b>${esc(Store.folder(targetFolder()).name)}</b>.`), buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, action: api => { const n = api.vals().name.trim(); if (!n) return false; Store.checkpoint('New folder'); const p = Store.folder(targetFolder()); p.expanded = true; const f = Store.addFolder(n, p.id); Store.commit(); App.openFolder(f.id); } }] }), { key: 'Ctrl+Shift+N' });
+  cmd('newSequence', 'New Sequence…', () => dialog({
+    title: 'New Sequence', wide: true,
+    body: F.row(F.text('name', 'Name', 'Untitled sequence'), F.select('mol', 'Type', [['auto', 'Detect automatically'], ['DNA', 'Nucleotide (DNA)'], ['RNA', 'Nucleotide (RNA)'], ['Protein', 'Protein']], 'auto'), F.select('topology', 'Topology', ['linear', 'circular'], 'linear')) + F.text('description', 'Description', '') + F.area('seq', 'Residues (FASTA headers, numbers and spaces are ignored)', '', 'ATGGCTAGCAAAGGAGAAGAACTTTTCACTGGAGTTGTCCCAATTC…'),
+    buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, action: api => {
+      const v = api.vals(); let raw = v.seq.replace(/^>.*$/gm, ''); const mol = v.mol === 'auto' ? Bio.guessMolType(raw.replace(/[\s\d]/g, '')) : v.mol; const seq = Bio.clean(raw, mol === 'Protein');
+      if (!seq) { toast('Enter some residues first.', true); return false; }
+      Store.checkpoint('New sequence'); addDocs([{ type: 'sequence', name: v.name.trim() || 'Untitled sequence', description: v.description, seq, molType: mol, topology: mol === 'Protein' ? 'linear' : v.topology, annotations: [] }]); toast(`Created ${fmt(seq.length)} ${mol === 'Protein' ? 'aa' : 'bp'} sequence`);
+    } }],
+  }), { key: 'Ctrl+Alt+N' });
+  const userFolder = () => { const f = Store.folder(S.folderId); return f && !f.system; };
+  cmd('renameFolder', 'Rename Folder…', () => App.renameFolderInline(S.folderId), { enabled: userFolder });
+  cmd('folderColor', 'Set Folder Color…', () => colorDlg('Folder color', Store.folder(S.folderId).color, c => { Store.checkpoint('Folder color'); Store.folder(S.folderId).color = c || undefined; Store.commit(); App.renderTree(); }), { enabled: userFolder });
+  cmd('moveFolder', 'Move Folder…', () => {
+    const fid = S.folderId, banned = new Set(Store.descendantIds(fid)); const opts = [];
+    const walk = (id, depth) => { if (banned.has(id)) return; opts.push([id, ' '.repeat(depth) + Store.folder(id).name]); Store.childFolders(id).forEach(c => walk(c.id, depth + 1)); }; walk('local', 0);
+    dialog({ title: 'Move Folder', body: F.select('to', `Move “${esc(Store.folder(fid).name)}” into`, opts, Store.folder(fid).parentId), buttons: [{ label: 'Cancel' }, { label: 'Move', primary: true, action: api => { Store.checkpoint('Move folder'); Store.folder(fid).parentId = api.vals().to; Store.commit(); App.renderTree(); } }] });
+  }, { enabled: userFolder });
+  cmd('deleteDocs', 'Delete Document', async () => {
+    const ids = [...S.sel]; if (S.folderId === 'trash') return run('eraseDocs');
+    Store.checkpoint('Delete documents'); Store.removeDocs(ids); Store.commit(); toast(`Moved ${ids.length} document${ids.length > 1 ? 's' : ''} to Deleted Items — Ctrl+Z to undo`); afterChange([]);
+  }, { key: 'Del', enabled: has(1) });
+  cmd('eraseDocs', 'Erase Document Permanently…', async () => { const ids = [...S.sel]; if (!(await confirmDlg('Erase permanently', `Erase ${ids.length} document${ids.length > 1 ? 's' : ''} permanently? This skips Deleted Items.`, 'Erase', true))) return; Store.checkpoint('Erase documents'); Store.removeDocs(ids, true); Store.commit(); afterChange([]); }, { key: 'Shift+Del', enabled: has(1) });
+  cmd('restoreDocs', 'Restore from Deleted Items', () => { Store.checkpoint('Restore documents'); Store.restoreDocs(S.sel); Store.commit(); toast('Restored'); afterChange([]); }, { enabled: () => S.folderId === 'trash' && S.sel.length > 0 });
+  cmd('emptyTrash', 'Erase All Deleted Items…', async () => { const n = Store.docsIn('trash').length; if (!(await confirmDlg('Erase all deleted items', `Permanently erase ${n} document${n === 1 ? '' : 's'} in Deleted Items?`, 'Erase all', true))) return; Store.checkpoint('Empty Deleted Items'); Store.emptyTrash(); Store.commit(); afterChange([]); }, { enabled: () => Store.docsIn('trash').length > 0 });
+  cmd('save', 'Save', async () => { await Store.saveNow(); toast(Store.persistent ? 'Saved' : 'Browser storage is blocked here; use File → Back Up Data to keep your work', !Store.persistent); }, { key: 'Ctrl+S' });
+  cmd('saveAs', 'Save As (Duplicate)…', () => {
+    const ds = selDocs(); if (ds.length > 1) { Store.checkpoint('Duplicate'); addDocs(ds.map(d => ({ ...JSON.parse(JSON.stringify(d)), id: undefined, name: d.name + ' copy' }))); return; }
+    dialog({ title: 'Save As', body: F.text('name', 'New document name', ds[0].name + ' copy'), buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, action: api => { Store.checkpoint('Save as'); const c = JSON.parse(JSON.stringify(ds[0])); delete c.id; c.name = api.vals().name || c.name; addDocs([c], ds[0].folderId); } }] });
+  }, { key: 'Ctrl+Shift+S', enabled: has(1) });
+  cmd('backup', 'Back Up Data…', () => showText(`Back up (${Store.db.docs.length} documents)`, Store.exportJSON(), `helix-backup-${new Date().toISOString().slice(0, 10)}.json`), { key: 'Ctrl+Shift+B' });
+  cmd('restoreBackup', 'Restore Backup…', () => dialog({
+    title: 'Restore Backup', wide: true, body: `<p>Choose a backup file (.json) made with Back Up Data, or paste its contents below.</p><label class="fld"><span>Backup file</span><input type="file" name="file" accept=".json,application/json"></label>` + F.area('json', 'Or paste backup JSON', ''),
+    buttons: [{ label: 'Cancel' }, { label: 'Restore', primary: true, action: async api => { const f = $('input[type=file]', api.form).files[0]; let txt = f ? await f.text() : api.vals().json; try { const data = JSON.parse(txt); if (!data.folders || !data.docs) throw new Error(); api.close(); await App.restoreFrom(data); } catch (e) { toast('That is not a Helix Workbench backup.', true); return false; } } }],
+  }));
+  cmd('importFile', 'From File…', () => $('#fileInput').click(), { key: 'Ctrl+O' });
+  cmd('importPaste', 'From Text / Clipboard…', () => pasteDialog(false));
+  function pasteDialog(rc) {
+    dialog({ title: rc ? 'Paste Reverse Complement' : 'Import from Text', wide: true, body: F.text('name', 'Name (used for plain sequences)', 'Pasted sequence') + F.area('text', 'FASTA, GenBank, FASTQ, Newick or plain sequence', '') + F.check('rc', 'Reverse complement nucleotide sequences', rc) + F.note('Tip: you can also press Ctrl+V anywhere outside a text box to import whatever is on your clipboard.'),
+      buttons: [{ label: 'Cancel' }, { label: 'Import', primary: true, action: api => { const v = api.vals(); if (!v.text.trim()) return false; return App.importText(v.text, v.name, v.rc) > 0; } }] });
+  }
+  cmd('resetDemo', 'Load Example Data…', async () => { if (!(await confirmDlg('Load example data', 'Replace everything in this workspace with the example plasmid project? Undo can bring the current workspace back.', 'Load examples', true))) return; Store.checkpoint('Load example data'); Store.replaceAll(Store.buildDemo()); Store.commit('reload'); App.openFolder('local'); });
+  cmd('exportFasta', 'Export as FASTA…', () => { const r = seqRecords(); showText(`FASTA (${r.length} sequences)`, r.map(x => Bio.toFasta(x.name, x.seq)).join(''), (selDocs()[0]?.name || 'sequences').replace(/\W+/g, '_') + '.fasta'); }, { enabled: () => seqRecords().length > 0 });
+  cmd('exportGenBank', 'Export as GenBank…', () => { const ds = seqDocs(); showText(`GenBank (${ds.length})`, ds.map(Bio.toGenBank).join(''), ds[0].name.replace(/\W+/g, '_') + '.gb'); }, { enabled: () => seqDocs().length > 0 });
+  cmd('exportNewick', 'Export Tree as Newick…', () => { const ds = selDocs().filter(d => d.type === 'tree'); showText('Newick', ds.map(d => d.newick).join('\n'), ds[0].name.replace(/\W+/g, '_') + '.nwk'); }, { enabled: () => selDocs().some(d => d.type === 'tree') });
+  cmd('exportCsv', 'Export Document Table (CSV)…', () => {
+    const ds = selDocs().length ? selDocs() : Store.docsIn(S.folderId);
+    const head = ['Name', 'Description', 'Type', 'Length', '%GC', 'Topology', '# Sequences', 'Molecule', '% Pairwise identity', 'Modified'];
+    const rows = ds.map(d => { const s = Store.stats(d); return [d.name, d.description || '', App.kindName(d), s.length, s.gc == null ? '' : (s.gc * 100).toFixed(1), d.topology || '', s.n, s.mol, s.pairwise == null ? '' : (s.pairwise * 100).toFixed(1), new Date(d.modified).toISOString()]; });
+    showText('Documents (CSV)', [head, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'documents.csv');
+  });
+  cmd('saveImage', 'Save As Image File…', () => {
+    const cv = App.mapView?.cv || $('#viewMain .sv-canvas'); if (!cv) return toast('Open a sequence, contig or map view first.', true);
+    const url = cv.toDataURL('image/png');
+    dialog({ title: 'View image', wide: true, body: `<img src="${url}" alt="Snapshot of the current view" style="border:1px solid var(--line);border-radius:6px;max-width:100%">${App.embedded ? F.note('Right-click the image to copy or save it.') : ''}`, buttons: [...(App.embedded ? [] : [{ label: 'Download PNG', action: () => { const a = document.createElement('a'); a.href = url; a.download = (curDoc()?.name || 'view').replace(/\W+/g, '_') + '.png'; a.click(); return false; } }]), { label: 'Close', primary: true }] });
+  }, { key: 'Ctrl+Alt+S', enabled: () => !!(V() || App.mapView) });
+  function colorDlg(title, cur, apply) {
+    const C = ['', '#e8590c', '#f2cf4a', '#63b86a', '#4fb3bf', '#4a86e8', '#9775fa', '#e8558a', '#868e96'];
+    let pick = cur || '';
+    const dlg = dialog({ title, body: `<div class="swatches">${C.map(c => `<button type="button" data-c="${c}" class="${c === pick ? 'on' : ''}" style="background:${c || 'linear-gradient(135deg,var(--panel) 45%,var(--bad) 50%,var(--panel) 55%)'}" title="${c || 'None'}"></button>`).join('')}</div>`, buttons: [{ label: 'Cancel' }, { label: 'Apply', primary: true, action: () => apply(pick) }] });
+    dlg.form.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) { pick = b.dataset.c; $$('[data-c]', dlg.form).forEach(x => x.classList.toggle('on', x === b)); } });
+  }
+
+  // ============ Edit ============
+  cmd('undo', () => 'Undo' + (Store.undoLabel() ? ' ' + Store.undoLabel() : ''), () => { const l = Store.undo(); if (l) toast('Undid ' + l); }, { key: 'Ctrl+Z', enabled: Store.canUndo });
+  cmd('redo', () => 'Redo' + (Store.redoLabel() ? ' ' + Store.redoLabel() : ''), () => { const l = Store.redo(); if (l) toast('Redid ' + l); }, { key: 'Ctrl+Y', enabled: Store.canRedo });
+  cmd('copy', 'Copy', () => {
+    const v = V(), i = vsel();
+    if (i && document.activeElement === v.sc) {
+      if (i.r0 >= 0 && i.r1 > i.r0) { const t = v.m.rows.slice(i.r0, i.r1 + 1).map(r => '>' + r.name + '\n' + Bio.ungap(r.seq.slice(Math.max(0, i.c0 - r.start), Math.max(0, i.c1 - r.start)))).join('\n'); copyText(t); }
+      else copyText(i.text); return;
+    }
+    const recs = seqRecords(); const text = recs.map(r => Bio.toFasta(r.name, r.seq)).join('');
+    S.clipboardDocs = { ids: [...S.sel], text, cut: false }; copyText(text || selDocs().map(d => d.name).join('\n'));
+  }, { key: 'Ctrl+C', enabled: () => S.sel.length > 0 });
+  cmd('cut', 'Cut', () => {
+    const v = V(), i = vsel(), d = curSeqDoc();
+    if (i && d && S.view.editing) { copyText(i.text); Store.checkpoint('Cut'); App.editSequence(d, i.c0, i.c1, ''); v.invalidate(); v.setDoc(d, true); v.sel = null; v.afterSel(); return; }
+    const text = seqRecords().map(r => Bio.toFasta(r.name, r.seq)).join(''); S.clipboardDocs = { ids: [...S.sel], text, cut: true }; copyText(text); toast('Paste (Ctrl+V) in another folder to move the documents');
+  }, { key: 'Ctrl+X', enabled: () => S.sel.length > 0 });
+  cmd('paste', 'Paste', () => { if (S.clipboardDocs) App.pasteDocs(); else pasteDialog(false); }, { key: 'Ctrl+V' });
+  cmd('pasteRC', 'Paste Reverse Complement…', () => pasteDialog(true));
+  cmd('deleteSel', 'Delete', () => { const v = V(), i = vsel(), d = curSeqDoc(); if (i && d && S.view.editing) { Store.checkpoint('Delete residues'); App.editSequence(d, i.c0, i.c1, ''); v.invalidate(); v.setDoc(d, true); v.caret = i.c0; v.sel = { r0: 0, r1: 0, c0: i.c0, c1: i.c0 }; v.afterSel(); } else run('deleteDocs'); }, { enabled: has(1) });
+  cmd('selectAll', 'Select All', () => { const v = V(); if (v && document.activeElement === v.sc) { v.sel = { r0: -1, r1: -1, c0: 0, c1: v.m.ncols }; v.afterSel(); } else App.select(Store.docsIn(S.folderId).filter(d => !S.filter || d.name.toLowerCase().includes(S.filter)).map(d => d.id)); }, { key: 'Ctrl+A' });
+  cmd('markRead', 'Mark Document Read', () => { selDocs().forEach(d => { d.unread = false; }); Store.commit(); App.renderTree(); App.renderTable(); }, { key: 'Ctrl+R', enabled: () => selDocs().some(d => d.unread) });
+  cmd('markUnread', 'Mark Document Unread', () => { selDocs().forEach(d => { d.unread = true; }); Store.commit(); App.renderTree(); App.renderTable(); }, { key: 'Ctrl+U', enabled: () => selDocs().some(d => !d.unread) });
+  cmd('docColor', 'Set Document Color…', () => colorDlg('Document color', selDocs()[0].color, c => { Store.checkpoint('Document color'); selDocs().forEach(d => { d.color = c || undefined; }); Store.commit(); App.renderTable(); }), { enabled: has(1) });
+  cmd('find', 'Find in Document…', () => {
+    const v = V();
+    if (!v) { $('#filterBox').focus(); return; }
+    const prot = v.m.protein;
+    dialog({ title: 'Find in Document', body: F.text('q', prot ? 'Residues or motif' : 'Sequence or motif (IUPAC codes like N, R, Y allowed)', S.findQuery) + F.row(F.num('mm', 'Mismatches allowed', 0, { min: 0, max: 5 }), F.select('scope', 'Search', [['all', 'All sequences'], ['sel', 'Selected sequence only']], 'all')) + (prot ? '' : F.check('both', 'Search both strands', true)) + F.check('ann', 'Also match annotation names', true),
+      buttons: [{ label: 'Cancel' }, { label: 'Find', primary: true, action: api => {
+        const o = api.vals(); S.findQuery = o.q.trim(); if (!S.findQuery) return false;
+        const out = []; const rows = v.m.rows;
+        const idxs = o.scope === 'sel' && v.sel?.r0 >= 0 ? [v.sel.r0] : rows.map((_, i) => i);
+        for (const ri of idxs) {
+          const r = rows[ri], u = Bio.ungap(r.seq), cm = v.colMap(r);
+          if (/^[A-Za-z*]+$/.test(S.findQuery)) for (const h of Bio.findMotif(u, S.findQuery, { bothStrands: o.both, mismatches: o.mm || 0, protein: prot })) out.push({ ri, c0: cm[h.start], c1: cm[h.end - 1] + 1 });
+          if (o.ann) for (const a of r.annotations || []) if ((a.name || '').toLowerCase().includes(S.findQuery.toLowerCase())) { const c = v.annCols(r, a); out.push({ ri, ...c }); }
+        }
+        out.sort((a, b) => a.c0 - b.c0 || a.ri - b.ri);
+        v.setMatches(out); toast(out.length ? `${out.length} match${out.length > 1 ? 'es' : ''} — F3 for next, Shift+F3 for previous` : `“${S.findQuery}” was not found`, !out.length);
+      } }] });
+  }, { key: 'Ctrl+F' });
+  cmd('findNext', 'Find Next', () => { const v = V(); if (v?.matches.length) v.gotoMatch(v.matchIdx + 1); else run('find'); }, { key: 'F3' });
+  cmd('findPrev', 'Find Previous', () => { const v = V(); if (v?.matches.length) v.gotoMatch(v.matchIdx - 1); else run('find'); }, { key: 'Shift+F3' });
+  cmd('findDuplicates', 'Find Duplicates…', () => {
+    const pool = (S.sel.length > 1 ? selDocs() : Store.docsIn(S.folderId)).filter(d => d.type === 'sequence');
+    const by = new Map(); pool.forEach(d => { const u = Bio.ungap(d.seq).toUpperCase(); const key = d.molType === 'Protein' ? u : [u, Bio.revcomp(u)].sort()[0]; (by.get(key) || by.set(key, []).get(key)).push(d); });
+    const groups = [...by.values()].filter(g => g.length > 1); const dupIds = groups.flatMap(g => g.slice(1).map(d => d.id));
+    dialog({ title: 'Find Duplicates', body: groups.length ? `<p>${groups.length} group${groups.length > 1 ? 's' : ''} of identical sequences (reverse complements count as identical) among ${pool.length} sequences.</p><div class="result-box"><table class="grid"><tbody>${groups.map(g => `<tr><td>${g.map(d => esc(d.name)).join('<br>')}</td><td class="num">${fmt(Bio.ungap(g[0].seq).length)}</td></tr>`).join('')}</tbody></table></div>` : `<p>No duplicates among ${pool.length} sequences.</p>`,
+      buttons: groups.length ? [{ label: 'Close' }, { label: `Select ${dupIds.length} duplicate${dupIds.length > 1 ? 's' : ''}`, primary: true, action: () => { const f = Store.doc(dupIds[0]).folderId; if (f !== S.folderId) App.openFolder(f, { keepSel: true }); App.select(dupIds); toast('Duplicates selected (the first of each group is kept). Press Delete to remove them.'); } }] : undefined });
+  });
+  cmd('batchRename', 'Batch Rename…', () => {
+    const ds = selDocs();
+    dialog({ title: `Batch Rename (${ds.length} documents)`, body: F.select('mode', 'Operation', [['replace', 'Find and replace'], ['prefix', 'Add prefix'], ['suffix', 'Add suffix'], ['number', 'Name + number']], 'replace') + F.row(F.text('a', 'Find / text', ''), F.text('b', 'Replace with', '')) + F.check('regex', 'Find is a regular expression', false) + `<div class="result-box" style="max-height:180px"><table class="grid"><tbody class="prev"></tbody></table></div>`,
+      onOpen: api => { const upd = () => { const v = api.vals(); $('.prev', api.form).innerHTML = ds.slice(0, 50).map((d, i) => `<tr><td>${esc(d.name)}</td><td>→</td><td>${esc(rename(d.name, v, i))}</td></tr>`).join(''); }; api.form.addEventListener('input', upd); upd(); },
+      buttons: [{ label: 'Cancel' }, { label: 'Rename', primary: true, action: api => { const v = api.vals(); Store.checkpoint('Batch rename'); ds.forEach((d, i) => { d.name = rename(d.name, v, i) || d.name; Store.touch(d); }); Store.commit(); App.renderTable(); App.renderViewer(true); toast(`Renamed ${ds.length} documents`); } }] });
+    function rename(n, v, i) { try { if (v.mode === 'prefix') return v.a + n; if (v.mode === 'suffix') return n + v.a; if (v.mode === 'number') return (v.a || n) + ' ' + String(i + 1).padStart(String(ds.length).length, '0'); if (!v.a) return n; return v.regex ? n.replace(new RegExp(v.a, 'g'), v.b) : n.split(v.a).join(v.b); } catch (e) { return n; } }
+  }, { enabled: has(1) });
+  cmd('nextAnnotation', 'Go to Next Annotation', () => {
+    const v = V(); const ri = v.sel?.r0 >= 0 ? v.sel.r0 : Math.max(0, v.m.refIndex); const r = v.m.rows[ri]; const from = v.sel ? v.sel.c0 : -1;
+    const list = (r.annotations || []).map(a => ({ a, ...v.annCols(r, a) })).sort((x, y) => x.c0 - y.c0);
+    const nx = list.find(x => x.c0 > from) || list[0]; if (!nx) return toast('This sequence has no annotations', true);
+    v.selectAnnotation({ row: r, a: nx.a, ri }); v.scrollToCol(nx.c0, true);
+  }, { key: 'Ctrl+D', enabled: () => !!V() });
+  cmd('gotoBase', 'Go to Base…', () => {
+    const v = V(); const ri = v.sel?.r0 >= 0 ? v.sel.r0 : Math.max(0, v.m.refIndex); const r = v.m.rows[ri]; const len = Bio.ungap(r.seq).length;
+    dialog({ title: 'Go to Base', body: F.num('pos', `Position in ${esc(r.name)} (1–${fmt(len)})`, Math.min(len, (v.sel ? v.ungappedAt(r, v.sel.c0) : 0) + 1), { min: 1, max: len }), buttons: [{ label: 'Cancel' }, { label: 'Go', primary: true, action: api => { const p = Math.max(1, Math.min(len, api.vals().pos || 1)) - 1; const c = v.colMap(r)[p]; v.selectRange(ri, c, c + 1); v.sc.focus(); } }] });
+  }, { key: 'Ctrl+G', enabled: () => !!V() });
+
+  // ============ View ============
+  const isDark = () => S.theme === 'dark' || (S.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  cmd('toggleDark', 'Dark Mode', () => App.setTheme(isDark() ? 'light' : 'dark'), { key: 'Ctrl+Shift+L', checked: isDark });
+  cmd('toggleSources', 'Sources Panel', () => { if (innerWidth <= 760) document.body.classList.toggle('show-sources'); else document.body.classList.toggle('hide-sources'); setTimeout(() => V()?.resize(), 30); }, { checked: () => innerWidth <= 760 ? document.body.classList.contains('show-sources') : !document.body.classList.contains('hide-sources') });
+  cmd('toggleOptions', 'Options Panel', () => { document.body.classList.toggle('hide-options'); setTimeout(() => V()?.resize(), 30); }, { checked: () => !document.body.classList.contains('hide-options') });
+  cmd('zoomIn', 'Zoom In', () => V().zoomIn(), { key: 'Ctrl++', enabled: () => !!V() });
+  cmd('zoomOut', 'Zoom Out', () => V().zoomOut(), { key: 'Ctrl+−', enabled: () => !!V() });
+  cmd('zoomFit', 'Zoom to Fit', () => V().zoomFit(), { key: 'Ctrl+0', enabled: () => !!V() });
+  cmd('zoomBases', 'Zoom to Bases', () => V().zoomBases(), { enabled: () => !!V() });
+  cmd('toggleWrap', 'Wrap Sequence', () => { S.view.wrap = !S.view.wrap; App.savePrefs(); V().fitted = false; V().resize(true); App.renderViewer(true); }, { checked: () => S.view.wrap, enabled: () => V()?.m.kind === 'single' });
+  cmd('toggleEdit', 'Allow Editing', () => { S.view.editing = !S.view.editing; const v = V(); if (S.view.editing && v) { v.caret = v.sel ? v.sel.c0 : 0; v.sc.focus(); toast('Editing on: type bases to insert at the caret, Backspace/Delete to remove. Ctrl+Z undoes.'); } App.renderViewer(true); v?.draw(); }, { checked: () => S.view.editing, enabled: () => !!curSeqDoc() && !!V() });
+  cmd('back', 'Back', () => App.goHistory(-1), { key: 'Alt+←', enabled: () => S.hpos > 0 });
+  cmd('forward', 'Forward', () => App.goHistory(1), { key: 'Alt+→', enabled: () => S.hpos < S.history.length - 1 });
+
+  // ============ Sequence ============
+  cmd('extractRegion', 'Extract Region…', () => {
+    const i = vsel(); const d = curDoc(); if (!i) return toast('Select a region in the sequence view first (drag across the bases).', true);
+    const rows = i.r0 >= 0 ? V().m.rows.slice(i.r0, i.r1 + 1) : [i.row];
+    dialog({ title: 'Extract Region', body: F.text('name', 'Name', `${rows[0].name} ${fmt(i.u0 + 1)}–${fmt(i.u1)}`) + F.note(`${rows.length > 1 ? rows.length + ' sequences, ' : ''}${fmt(i.cols)} columns (${fmt(i.ungapped)} bases in ${esc(i.row.name)}).`), buttons: [{ label: 'Cancel' }, { label: 'Extract', primary: true, action: api => {
+      Store.checkpoint('Extract region'); const name = api.vals().name;
+      const out = rows.map((r, k) => { const v = V(); const u0 = v.ungappedAt(r, i.c0), u1 = v.ungappedAt(r, i.c1); const s = Bio.ungap(r.seq).slice(u0, u1); return rec2doc({ name: rows.length > 1 ? `${name} – ${r.name}` : name, seq: s, molType: d.molType || 'DNA', annotations: inRegion(r.annotations, u0, u1), description: `Extracted from ${d.name} (${u0 + 1}–${u1})` }); }).filter(x => x.seq.length);
+      addDocs(out, d.folderId); toast(`Extracted ${out.length} sequence${out.length > 1 ? 's' : ''}`);
+    } }] });
+  }, { enabled: () => !!vsel() });
+  cmd('revcomp', 'Reverse Complement', () => {
+    const ds = selDocs().filter(d => (d.type === 'sequence' && d.molType !== 'Protein') || d.type === 'list' || d.type === 'alignment'); Store.checkpoint('Reverse complement');
+    const out = ds.map(d => {
+      if (d.type === 'sequence') { const L = d.seq.length; return { ...rec2doc({ name: d.name + ' (reversed)', seq: Bio.revcomp(d.seq), molType: d.molType, topology: d.topology, annotations: mirror(d.annotations, L), description: 'Reverse complement of ' + d.name }), readDirection: d.readDirection ? (d.readDirection === 'forward' ? 'reverse' : 'forward') : undefined }; }
+      if (d.type === 'list') return { type: 'list', name: d.name + ' (reversed)', seqs: d.seqs.map(s => ({ ...s, seq: Bio.revcomp(s.seq), annotations: mirror(s.annotations, s.seq.length) })), description: 'Reverse complement' };
+      const N = d.ncols; return { type: 'alignment', subtype: d.subtype, name: d.name + ' (reversed)', ncols: N, molType: d.molType, description: 'Reverse complement of ' + d.name, rows: d.rows.map(r => ({ ...r, start: N - (r.start + r.seq.length), seq: Bio.revcomp(r.seq), strand: -(r.strand || 1), annotations: mirror(r.annotations, Bio.ungap(r.seq).length) })) };
+    });
+    addDocs(out); toast(`Created ${out.length} reverse-complemented document${out.length > 1 ? 's' : ''}`);
+  }, { enabled: () => selDocs().some(d => (d.type === 'sequence' && d.molType !== 'Protein') || d.type === 'list' || d.type === 'alignment') });
+  cmd('translate', 'Translate…', () => {
+    const i = vsel(), ds = dnaDocs(); const useSel = i && ds.length === 1 && V()?.m.kind === 'single';
+    const cdsCount = ds.reduce((n, d) => n + (d.annotations || []).filter(a => a.type === 'CDS').length, 0);
+    dialog({ title: 'Translate', body: `<p>${useSel ? `Translating the selected ${fmt(i.cols)} bases of ${esc(ds[0].name)}.` : `Translating ${ds.length} sequence${ds.length > 1 ? 's' : ''}.`}</p>` + F.row(F.select('frame', 'Reading frame', [['0', 'Frame 1'], ['1', 'Frame 2'], ['2', 'Frame 3'], ['rc0', 'Reverse frame 1'], ['rc1', 'Reverse frame 2'], ['rc2', 'Reverse frame 3'], ...(cdsCount ? [['cds', `Each CDS annotation (${cdsCount})`]] : [])], cdsCount && !useSel ? 'cds' : '0'), F.select('code', 'Genetic code', [['std', 'Standard']], 'std')) + F.check('stop', 'Stop at first stop codon', false),
+      buttons: [{ label: 'Cancel' }, { label: 'Translate', primary: true, action: api => {
+        const o = api.vals(); const out = [];
+        for (const d of ds) {
+          if (o.frame === 'cds') { (d.annotations || []).filter(a => a.type === 'CDS').forEach(a => { let s = d.seq.slice(a.start, a.end); if (a.strand < 0) s = Bio.revcomp(s); out.push(rec2doc({ name: a.name.replace(/ CDS$/, ''), seq: Bio.translate(s, 0, o.stop).replace(/\*$/, ''), molType: 'Protein', description: `CDS ${a.start + 1}–${a.end} of ${d.name}` })); }); continue; }
+          let s = useSel ? i.text : d.seq; const rc = o.frame.startsWith('rc'); if (rc) s = Bio.revcomp(s); const f = +o.frame.replace('rc', '');
+          out.push(rec2doc({ name: `${d.name} translation${useSel ? ` ${i.u0 + 1}–${i.u1}` : ''}`, seq: Bio.translate(s, f, o.stop), molType: 'Protein', description: `${rc ? 'Reverse frame ' : 'Frame '}${f + 1} of ${d.name}` }));
+        }
+        if (!out.length) { toast('Nothing to translate', true); return false; }
+        Store.checkpoint('Translate'); addDocs(out, ds[0].folderId); toast(`Created ${out.length} protein sequence${out.length > 1 ? 's' : ''}`);
+      } }] });
+  }, { enabled: () => dnaDocs().length > 0 });
+  cmd('backTranslate', 'Back Translate', () => { Store.checkpoint('Back translate'); const out = protDocs().map(d => rec2doc({ name: d.name + ' (back-translated)', seq: Bio.backTranslate(d.seq), molType: 'DNA', description: 'Back-translated with E. coli-preferred codons from ' + d.name })); addDocs(out); toast('Back-translated using common E. coli codons'); }, { enabled: () => protDocs().length > 0 });
+  cmd('toggleCircular', 'Circular Sequences', () => { Store.checkpoint('Change topology'); const ds = dnaDocs(); const to = ds.every(d => d.topology === 'circular') ? 'linear' : 'circular'; ds.forEach(d => { d.topology = to; Store.touch(d); }); Store.commit(); toast(`Marked ${ds.length} sequence${ds.length > 1 ? 's' : ''} as ${to}`); App.renderTable(); App.renderViewer(); }, { enabled: () => dnaDocs().length > 0, checked: () => dnaDocs().length > 0 && dnaDocs().every(d => d.topology === 'circular') });
+  cmd('convertRNA', 'Convert between RNA and DNA', () => { Store.checkpoint('Convert RNA/DNA'); dnaDocs().forEach(d => { const toRNA = d.molType !== 'RNA'; d.seq = toRNA ? d.seq.replace(/T/g, 'U').replace(/t/g, 'u') : d.seq.replace(/U/g, 'T').replace(/u/g, 't'); d.molType = toRNA ? 'RNA' : 'DNA'; Store.touch(d); }); Store.commit(); App.renderTable(); App.renderViewer(true); }, { enabled: () => dnaDocs().length > 0 });
+  cmd('setReadDir', 'Set Read Direction…', () => dialog({ title: 'Set Read Direction', body: F.select('dir', 'Direction', [['forward', 'Forward'], ['reverse', 'Reverse']], 'forward') + F.check('rc', 'Reverse complement the sequence when changing direction', false) + F.note('Read mapping detects orientation automatically; direction is kept as metadata and shown in the Info tab.'),
+    buttons: [{ label: 'Cancel' }, { label: 'Apply', primary: true, action: api => { const v = api.vals(); Store.checkpoint('Set read direction'); dnaDocs().forEach(d => { if (v.rc && d.readDirection !== v.dir) { d.seq = Bio.revcomp(d.seq); d.annotations = mirror(d.annotations, d.seq.length); } d.readDirection = v.dir; Store.touch(d); }); Store.commit(); App.renderTable(); App.renderViewer(); } }] }), { enabled: () => dnaDocs().length > 0 });
+  cmd('removeDupReads', 'Remove Duplicate Reads', () => {
+    const ds = dnaDocs(); const seen = new Map(), dup = [];
+    ds.forEach(d => { const u = Bio.ungap(d.seq).toUpperCase(); const k = [u, Bio.revcomp(u)].sort()[0]; if (seen.has(k)) dup.push(d.id); else seen.set(k, d.id); });
+    if (!dup.length) return toast(`No duplicates among ${ds.length} reads`);
+    Store.checkpoint('Remove duplicate reads'); Store.removeDocs(dup); Store.commit(); toast(`Moved ${dup.length} duplicate read${dup.length > 1 ? 's' : ''} to Deleted Items`); afterChange(S.sel.filter(id => !dup.includes(id)));
+  }, { enabled: () => dnaDocs().length > 1 });
+  cmd('groupList', 'Group Sequences into a List…', () => dialog({ title: 'Group into Sequence List', body: F.text('name', 'List name', `${seqDocs().length} sequences`) + F.check('del', 'Move the original documents to Deleted Items', false), buttons: [{ label: 'Cancel' }, { label: 'Group', primary: true, action: api => {
+    const v = api.vals(), ds = seqDocs(); Store.checkpoint('Group into list');
+    const [d] = addDocs([{ type: 'list', name: v.name, seqs: ds.map(x => ({ name: x.name, seq: x.seq, molType: x.molType, annotations: x.annotations || [] })), description: 'Sequence list' }]);
+    if (v.del) { Store.removeDocs(ds.map(x => x.id)); Store.commit(); afterChange([d.id]); }
+  } }] }), { enabled: () => seqDocs().length > 1 });
+  cmd('extractList', 'Extract Sequences from List', () => { const ds = selDocs().filter(d => d.type === 'list' || d.type === 'alignment'); Store.checkpoint('Extract from list'); const out = ds.flatMap(d => (d.seqs || d.rows).map(s => rec2doc({ name: s.name, seq: Bio.ungap(s.seq), molType: s.molType || d.molType || 'DNA', annotations: s.annotations || [], description: 'From ' + d.name }))); addDocs(out); toast(`Extracted ${out.length} sequences`); }, { enabled: () => selDocs().some(d => d.type === 'list' || d.type === 'alignment') });
+
+  // ============ Align / Assemble ============
+  function refChoices(recs) {
+    const sel = recs.map((r, i) => [`sel:${i}`, `${r.name} (${fmt(r.seq.length)} bp, selected)`]);
+    const others = Store.db.docs.filter(d => d.type === 'sequence' && d.molType !== 'Protein' && d.folderId !== 'trash' && !S.sel.includes(d.id)).sort((a, b) => b.seq.length - a.seq.length).slice(0, 150).map(d => [`doc:${d.id}`, `${d.name} (${fmt(d.seq.length)} bp)`]);
+    return [...sel, ...others];
+  }
+  cmd('mapToRef', 'Map to Reference…', () => {
+    const recs = seqRecords().filter(r => r.molType !== 'Protein'); if (!recs.length) return toast('Select reads (and optionally the reference) first.', true);
+    let def = 0; recs.forEach((r, i) => { if (r.seq.length > recs[def].seq.length) def = i; });
+    const refDocInDb = Store.db.docs.find(d => d.type === 'sequence' && /reference|cluster/i.test(d.name + Store.folderPath(d.folderId)) && !S.sel.includes(d.id));
+    const defVal = recs.length > 1 && recs[def].seq.length > 1.5 * Math.max(...recs.filter((_, i) => i !== def).map(r => r.seq.length)) ? `sel:${def}` : refDocInDb ? `doc:${refDocInDb.id}` : `sel:${def}`;
+    dialog({ title: 'Map to Reference', body: F.select('ref', 'Reference sequence', refChoices(recs), defVal) + F.row(F.num('minId', 'Minimum identity (%)', S.align.minIdentity, { min: 50, max: 100 }), F.num('k', 'Seed word length', S.align.k, { min: 8, max: 20 })) + F.text('name', 'Name of the new contig', '') + F.note(`The reads are aligned with free end gaps against the reference; insertions in reads open gap columns in the reference. Selected: ${recs.length} sequence${recs.length > 1 ? 's' : ''}.`),
+      buttons: [{ label: 'Cancel' }, { label: 'Map', primary: true, action: api => busy('Mapping reads', () => {
+        const o = api.vals(); let ref, reads;
+        if (o.ref.startsWith('sel:')) { const k = +o.ref.slice(4); ref = recs[k]; reads = recs.filter((_, i) => i !== k); } else { const d = Store.doc(o.ref.slice(4)); ref = { name: d.name, seq: Bio.ungap(d.seq), annotations: d.annotations || [] }; reads = recs; }
+        if (!reads.length) throw new Error('Select at least one read besides the reference.');
+        const res = Bio.mapToReference(ref.name, ref.seq.toUpperCase(), reads.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { k: o.k, minIdentity: o.minId / 100, scoring: scoring() });
+        if (!res.rows.length) throw new Error('None of the reads mapped. Check that you picked the right reference, or lower the minimum identity.');
+        Store.checkpoint('Map to reference');
+        const rows = [{ name: ref.name, start: 0, seq: res.refRow, strand: 1, ref: true, annotations: (ref.annotations || []).map(a => ({ ...a })) }, ...res.rows];
+        addDocs([{ type: 'alignment', subtype: 'contig', name: o.name || `${res.rows.length} reads assembled to ${ref.name}`, description: `${res.rows.length} reads mapped to ${ref.name}${res.unmapped.length ? `, ${res.unmapped.length} unmapped` : ''}`, rows, ncols: res.ncols, molType: 'DNA', unread: true }]);
+        toast(`Mapped ${res.rows.length} of ${reads.length} reads${res.unmapped.length ? ` · unmapped: ${res.unmapped.slice(0, 4).join(', ')}${res.unmapped.length > 4 ? '…' : ''}` : ''}`);
+      }) }] });
+  }, { enabled: () => seqRecords().length >= 1 });
+  cmd('deNovo', 'De Novo Assemble…', () => {
+    const recs = seqRecords().filter(r => r.molType !== 'Protein');
+    dialog({ title: 'De Novo Assemble', body: `<p>Greedy overlap assembly of ${recs.length} reads, followed by re-mapping every read to each contig.</p>` + F.row(F.num('ovl', 'Minimum overlap (bp)', 40, { min: 15 }), F.num('id', 'Minimum overlap identity (%)', 85, { min: 60, max: 100 })),
+      buttons: [{ label: 'Cancel' }, { label: 'Assemble', primary: true, action: api => busy('Assembling', () => {
+        const o = api.vals(); const contigs = Bio.deNovoAssemble(recs.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { minOverlap: o.ovl, minIdentity: o.id / 100 });
+        const multi = []; let singles = 0;
+        contigs.forEach((c, i) => {
+          const res = Bio.mapToReference('Contig ' + (i + 1), c, recs.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { minIdentity: 0.85, scoring: scoring() });
+          if (res.rows.length < 2) { singles++; return; }
+          const sub = res.rows; const cons = Bio.consensus(sub, res.ncols);
+          multi.push({ type: 'alignment', subtype: 'contig', name: `Contig ${multi.length + 1}`, description: `De novo: ${sub.length} reads, ${fmt(Bio.ungap(cons.seq).length)} bp`, ncols: res.ncols, molType: 'DNA', rows: [{ name: `Contig ${multi.length + 1} consensus`, start: 0, seq: cons.seq.replace(/N/g, '-') === cons.seq ? cons.seq : cons.seq, strand: 1, ref: true, annotations: [] }, ...sub], unread: true });
+        });
+        if (!multi.length) throw new Error('No overlaps found between the reads with these settings.');
+        Store.checkpoint('De novo assembly'); addDocs(multi); toast(`${multi.length} contig${multi.length > 1 ? 's' : ''} assembled${singles ? `, ${singles} unassembled` : ''}`);
+      }) }] });
+  }, { enabled: () => seqRecords().filter(r => r.molType !== 'Protein').length >= 2 });
+  function alignRecs(recs, label) {
+    const prot = recs.every(r => r.molType === 'Protein'), mixed = !prot && recs.some(r => r.molType === 'Protein');
+    if (mixed) throw new Error('Select only nucleotide or only protein sequences.');
+    const total = recs.reduce((m, r) => Math.max(m, r.seq.length), 0); if (total > 9000) throw new Error(`Sequences up to 9,000 residues can be aligned (longest is ${fmt(total)}). Use Map to Reference for long references.`);
+    const res = Bio.multipleAlign(recs.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { protein: prot, scoring: prot ? { match: 5, mismatch: -3, gapOpen: -10, gapExtend: -1 } : scoring() });
+    return { type: 'alignment', subtype: recs.length === 2 ? 'pairwise' : 'msa', name: label, molType: prot ? 'Protein' : 'DNA', ncols: res.ncols, rows: res.rows.map((r, i) => ({ ...r, annotations: (recs[i].annotations || []).map(a => ({ ...a })) })), description: `${recs.length} sequences, ${recs.length === 2 ? 'global pairwise (Gotoh)' : 'center-star progressive'} alignment` };
+  }
+  cmd('msa', 'Multiple Align…', () => {
+    const recs = seqRecords();
+    dialog({ title: 'Multiple Alignment', body: `<p>${recs.length} sequences. Each sequence is aligned globally to the most similar “center” sequence, and the pairwise alignments are merged.</p>` + F.text('name', 'Name', `${recs.length} sequences alignment`), buttons: [{ label: 'Cancel' }, { label: 'Align', primary: true, action: api => busy('Aligning', () => { const d = alignRecs(recs, api.vals().name); Store.checkpoint('Align'); addDocs([d]); toast(`Aligned ${recs.length} sequences · ${(Store.stats(Store.doc(S.sel[0])).pairwise * 100).toFixed(1)}% pairwise identity`); }) }] });
+  }, { enabled: () => seqRecords().length >= 2 });
+  cmd('pairwise', 'Pairwise Align', () => busy('Aligning', () => { const r = seqRecords().slice(0, 2); const d = alignRecs(r, `${r[0].name} vs ${r[1].name}`); Store.checkpoint('Pairwise align'); addDocs([d]); toast(`Pairwise identity ${(Store.stats(Store.doc(S.sel[0])).pairwise * 100).toFixed(1)}%`); }), { enabled: () => seqRecords().length === 2 });
+  cmd('tree', 'Tree…', () => {
+    const a = alnDoc(); const recs = a ? null : seqRecords(); if (!a && recs.length < 3) return toast('Select an alignment, or three or more sequences.', true);
+    dialog({ title: 'Build Tree', body: `<p>${a ? `From alignment <b>${esc(a.name)}</b> (${a.rows.length} sequences).` : `${recs.length} sequences will be aligned first.`}</p>` + F.row(F.select('method', 'Method', [['nj', 'Neighbor-Joining'], ['upgma', 'UPGMA']], 'nj'), F.select('model', 'Genetic distance', [['JC69', 'Jukes-Cantor'], ['p', 'p-distance (no correction)']], 'JC69')) + F.text('name', 'Name', `${a ? a.name.replace(/ alignment$/, '') : recs.length + ' sequences'} tree`),
+      buttons: [{ label: 'Cancel' }, { label: 'Build', primary: true, action: api => busy('Building tree', () => {
+        const o = api.vals(); let rows, newDocs = [];
+        if (a) rows = a.rows.filter(r => !(a.subtype === 'contig' && r.ref)).map(r => ({ name: r.name, seq: (' '.repeat(r.start) + r.seq).padEnd(a.ncols, ' ') }));
+        else { const al = alignRecs(recs, `${recs.length} sequences alignment`); newDocs.push(al); rows = al.rows; }
+        if (rows.length < 3) throw new Error('A tree needs at least three sequences.');
+        const D = Bio.distanceMatrix(rows, o.model); const names = rows.map(r => r.name);
+        const t = o.method === 'nj' ? Bio.neighborJoining(names, D) : Bio.upgma(names, D);
+        Store.checkpoint('Build tree'); addDocs([...newDocs, { type: 'tree', name: o.name, newick: Bio.toNewick(t), method: `${o.method === 'nj' ? 'Neighbor-Joining' : 'UPGMA'}, ${o.model === 'p' ? 'p-distance' : 'Jukes-Cantor'}`, description: `${rows.length} taxa` }]);
+        if (newDocs.length) { const ids = S.sel; App.select([ids[ids.length - 1]]); }
+      }) }] });
+  }, { enabled: () => !!alnDoc() || seqRecords().length >= 3 });
+
+  // ============ Primers ============
+  cmd('designPrimers', 'Design New Primers…', () => {
+    const d = curSeqDoc(); const i = vsel(); const L = d.seq.length;
+    const ts = i ? i.u0 : Math.round(L * 0.4), te = i ? i.u1 : Math.round(L * 0.6);
+    let pairs = [];
+    const api = dialog({ title: `Design Primers — ${d.name}`, wide: true,
+      body: F.row(F.num('ts', 'Target start', ts + 1, { min: 1, max: L }), F.num('te', 'Target end', te, { min: 1, max: L }), F.num('pmin', 'Product min (bp)', Math.max(80, te - ts + 40)), F.num('pmax', 'Product max (bp)', Math.max(400, te - ts + 400))) +
+        F.row(F.num('lmin', 'Length min', 18), F.num('lmax', 'Length max', 25), F.num('tmin', 'Tm min (°C)', 54), F.num('topt', 'Tm optimum', 60), F.num('tmax', 'Tm max', 65)) +
+        `<div class="grid-tools"><button class="btn" type="button" data-go>Find primer pairs</button><span class="note" data-msg>${i ? 'Target taken from your selection.' : 'Tip: select the target region in the sequence view before opening this dialog.'}</span></div><div class="result-box"><table class="grid"><thead><tr><th></th><th>Forward (5′→3′)</th><th>Tm</th><th>Reverse (5′→3′)</th><th>Tm</th><th>Product</th></tr></thead><tbody data-res><tr><td colspan="6" class="note">Press “Find primer pairs”.</td></tr></tbody></table></div>`,
+      buttons: [{ label: 'Close' }, { label: 'Save as documents', action: () => save(false) }, { label: 'Add as annotations', primary: true, action: () => save(true) }] });
+    const go = () => {
+      const o = api.vals(); pairs = Bio.designPrimers(d.seq, { targetStart: o.ts - 1, targetEnd: o.te, prodMin: o.pmin, prodMax: o.pmax, lenMin: o.lmin, lenMax: o.lmax, tmMin: o.tmin, tmMax: o.tmax, tmOpt: o.topt });
+      $('[data-res]', api.form).innerHTML = pairs.length ? pairs.map((p, k) => `<tr><td><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'} aria-label="Pair ${k + 1}"></td><td style="font-family:var(--font-mono)">${p.f.seq}</td><td class="num">${p.f.tm.toFixed(1)}</td><td style="font-family:var(--font-mono)">${p.r.seq}</td><td class="num">${p.r.tm.toFixed(1)}</td><td class="num">${fmt(p.product)} bp</td></tr>`).join('') : '<tr><td colspan="6">No pairs found. Widen the product size or Tm range.</td></tr>';
+    };
+    $('[data-go]', api.form).onclick = go; go();
+    function save(asAnn) {
+      const k = +($('input[name=pick]:checked', api.form)?.value ?? -1); const p = pairs[k]; if (!p) { toast('Pick a primer pair first', true); return false; }
+      Store.checkpoint('Primers');
+      if (asAnn) { d.annotations = d.annotations || []; d.annotations.push({ name: `Forward primer (Tm ${p.f.tm.toFixed(1)})`, type: 'primer_bind', start: p.f.start, end: p.f.end, strand: 1, qualifiers: { note: p.f.seq } }, { name: `Reverse primer (Tm ${p.r.tm.toFixed(1)})`, type: 'primer_bind', start: p.r.start, end: p.r.end, strand: -1, qualifiers: { note: p.r.seq } }); Store.touch(d); Store.commit(); V()?.invalidate(); App.renderViewer(true); toast(`Added primer pair, product ${fmt(p.product)} bp`); }
+      else { addDocs([rec2doc({ name: `${d.name} F primer`, seq: p.f.seq, description: `Tm ${p.f.tm.toFixed(1)} °C, binds ${p.f.start + 1}–${p.f.end}` }), rec2doc({ name: `${d.name} R primer`, seq: p.r.seq, description: `Tm ${p.r.tm.toFixed(1)} °C, binds ${p.r.start + 1}–${p.r.end} (reverse)` })], d.folderId, false); App.renderTree(); App.renderTable(); toast('Saved two primer documents'); }
+    }
+  }, { enabled: () => !!curSeqDoc() && curSeqDoc().molType !== 'Protein' });
+  cmd('primerTm', 'Characterize Primers…', () => {
+    const pre = dnaDocs().filter(d => d.seq.length <= 60).map(d => d.name.replace(/\s+/g, '_') + ' ' + d.seq).join('\n');
+    const api = dialog({ title: 'Characterize Primers', wide: true, body: F.area('p', 'One primer per line (optionally “name sequence”)', pre || 'M13F GTAAAACGACGGCCAGT\nM13R CAGGAAACAGCTATGAC') + F.row(F.num('na', 'Na⁺ (mM)', 50), F.num('conc', 'Primer (nM)', 500)) + '<div class="result-box"><table class="grid"><thead><tr><th>Name</th><th>Length</th><th>Tm (°C)</th><th>GC</th><th>3′ GC clamp</th><th>MW (Da)</th></tr></thead><tbody data-r></tbody></table></div>' + F.note('Tm uses SantaLucia (1998) nearest-neighbour parameters; sequences shorter than 14 nt use the Wallace rule.'), buttons: [{ label: 'Close', primary: true }] });
+    const upd = () => { const o = api.vals(); $('[data-r]', api.form).innerHTML = o.p.split('\n').map(l => l.trim()).filter(Boolean).map((l, k) => { const parts = l.split(/\s+/); const seq = Bio.clean(parts.length > 1 ? parts.slice(1).join('') : parts[0]); const name = parts.length > 1 ? parts[0] : `Primer ${k + 1}`; if (!seq) return ''; const clamp = seq.slice(-5).replace(/[AT]/g, '').length; return `<tr><td>${esc(name)}</td><td class="num">${seq.length}</td><td class="num">${Bio.tm(seq, (o.na || 50) / 1000, (o.conc || 500) * 1e-9).toFixed(1)}</td><td class="num">${(Bio.gc(seq) * 100).toFixed(0)}%</td><td>${clamp}/5 ${clamp >= 1 && clamp <= 3 ? '✓' : '⚠'}</td><td class="num">${fmt(Math.round(Bio.molWeight(seq, 'DNA')))}</td></tr>`; }).join(''); };
+    api.form.addEventListener('input', upd); upd();
+  });
+
+  // ============ Cloning ============
+  function enzymeGrid(seqs, circular, checked) {
+    return `<div class="enz-grid">${Bio.ENZYMES.map(e => { const n = seqs.length === 1 ? Bio.findSites(seqs[0], circular, [e]).length : null; return `<label><input type="checkbox" name="enz" value="${e.name}" ${checked(e, n) ? 'checked' : ''}>${e.name}${n != null ? ` <small>(${n})</small>` : ''}</label>`; }).join('')}</div>`;
+  }
+  cmd('digest', 'Restriction Digest…', () => {
+    const ds = dnaDocs(); const seqs = ds.map(d => d.seq);
+    const api = dialog({ title: `Restriction Digest (${ds.length} sequence${ds.length > 1 ? 's' : ''})`, wide: true,
+      body: `<p>Numbers in brackets are cut counts in ${ds.length === 1 ? esc(ds[0].name) : 'the first sequence'}.</p>` + enzymeGrid(seqs.slice(0, 1), ds[0].topology === 'circular', e => ['EcoRI', 'HindIII'].includes(e.name)) + '<div data-gel style="overflow-x:auto"></div>',
+      buttons: [{ label: 'Cancel' }, { label: 'Create gel document', primary: true, action: a => { const en = a.vals().enz || []; if (!en.length) { toast('Pick at least one enzyme', true); return false; } Store.checkpoint('Digest'); addDocs([{ type: 'gel', name: `${en.join(' + ')} digest`, enzymes: en, description: `Virtual digest of ${ds.length} sequence${ds.length > 1 ? 's' : ''}`, lanes: lanes(en) }]); } }] });
+    const lanes = en => ds.map(d => ({ name: d.name, sizes: Bio.digest(d.seq, d.topology === 'circular', en).fragments.map(f => f.length) }));
+    const upd = () => { const en = api.vals().enz || []; $('[data-gel]', api.form).innerHTML = Views.gelSVG(lanes(en)); };
+    api.form.addEventListener('change', upd); upd();
+  }, { enabled: () => dnaDocs().length > 0 });
+  cmd('findSites', 'Find Restriction Sites…', () => {
+    const d = dnaDocs()[0], circ = d.topology === 'circular';
+    dialog({ title: `Annotate Restriction Sites — ${d.name}`, wide: true, body: '<p>Unique cutters are pre-selected.</p>' + enzymeGrid([d.seq], circ, (e, n) => n === 1),
+      buttons: [{ label: 'Cancel' }, { label: 'Annotate', primary: true, action: api => {
+        const en = api.vals().enz || []; const sites = Bio.findSites(d.seq, circ, Bio.ENZYMES.filter(e => en.includes(e.name)));
+        Store.checkpoint('Annotate sites'); d.annotations = (d.annotations || []).filter(a => !(a.type === 'restriction_site' && en.includes(a.name)));
+        sites.forEach(s => d.annotations.push({ name: s.enzyme, type: 'restriction_site', start: s.pos, end: Math.min(d.seq.length, s.pos + s.site.length), strand: 0, qualifiers: { note: `cuts after ${s.cut}` } }));
+        Store.touch(d); Store.commit(); V()?.invalidate(); App.renderViewer(true); toast(`Added ${sites.length} restriction site${sites.length === 1 ? '' : 's'}`);
+      } }] });
+  }, { enabled: () => dnaDocs().length > 0 });
+
+  // ============ Similarity search ============
+  cmd('simSearch', 'Search Local Database…', () => {
+    const i = vsel(); const d = curDoc(); let query, qname;
+    if (i && i.ungapped >= 20) { query = i.text; qname = `${i.row.name} ${i.u0 + 1}–${i.u1}`; } else { const r = seqRecords()[0]; if (r) { query = r.seq; qname = r.name; } }
+    const api = dialog({ title: 'Search Local Database', wide: true,
+      body: F.area('q', 'Query (nucleotide)', query ? Bio.wrap(query.slice(0, 20000), 80) : '', 'Paste a sequence, or select a region before opening this dialog') + F.row(F.select('scope', 'Database', [['all', 'All documents'], ['folder', `Current folder (${esc(Store.folder(S.folderId).name)})`]], 'all'), F.num('minId', 'Minimum identity (%)', 70, { min: 30, max: 100 }), F.check('self', 'Exclude the query document', true)) + F.note('Seeds with 11-mers on both strands, then extends with a Smith-Waterman local alignment around the best diagonal of each document.'),
+      buttons: [{ label: 'Cancel' }, { label: 'Search', primary: true, action: a => busy('Searching', () => {
+        const o = a.vals(); const q = Bio.clean(o.q); if (q.length < 15) throw new Error('Enter a query of at least 15 bases.');
+        const pool = Store.db.docs.filter(x => x.folderId !== 'trash' && (o.scope === 'all' || x.folderId === S.folderId) && !(o.self && d && x.id === d.id));
+        const targets = []; for (const x of pool) { if (x.type === 'sequence' && x.molType !== 'Protein') targets.push({ docId: x.id, rowIndex: 0, name: x.name, seq: x.seq }); else if (x.type === 'alignment' && x.molType !== 'Protein') x.rows.forEach((r, k) => targets.push({ docId: x.id, rowIndex: k, name: `${x.name} › ${r.name}`, seq: r.seq })); }
+        const hits = Bio.similaritySearch(q, targets).filter(h => h.identity * 100 >= o.minId).slice(0, 200);
+        Store.checkpoint('Search'); addDocs([{ type: 'search', name: `Search: ${qname || 'query'}`, description: `${hits.length} hit${hits.length === 1 ? '' : 's'} for ${fmt(q.length)} bp query in ${fmt(targets.length)} sequences · ${now()}`, hits: hits.map(h => ({ ...h, alA: h.alA.slice(0, 3000), alB: h.alB.slice(0, 3000) })), molType: 'DNA', query: q.slice(0, 5000) }]);
+        toast(`${hits.length} hit${hits.length === 1 ? '' : 's'}`);
+      }) }] });
+  });
+
+  // ============ other tools ============
+  cmd('extractAnnotations', 'Extract Annotations…', () => {
+    const ds = selDocs().filter(d => d.type === 'sequence'); const types = [...new Set(ds.flatMap(d => (d.annotations || []).map(a => a.type)))];
+    if (!types.length) return toast('The selected sequences have no annotations', true);
+    dialog({ title: 'Extract Annotations', body: F.select('type', 'Annotation type', [['*', 'All types'], ...types], types.includes('CDS') ? 'CDS' : '*') + F.text('q', 'Name contains (optional)', '') + F.check('rc', 'Reverse complement features on the reverse strand', true),
+      buttons: [{ label: 'Cancel' }, { label: 'Extract', primary: true, action: api => { const o = api.vals(); const out = [];
+        ds.forEach(d => (d.annotations || []).filter(a => (o.type === '*' || a.type === o.type) && (!o.q || a.name.toLowerCase().includes(o.q.toLowerCase()))).forEach(a => { let s = d.seq.slice(a.start, a.end), anns = inRegion(d.annotations, a.start, a.end); if (o.rc && a.strand < 0 && d.molType !== 'Protein') { s = Bio.revcomp(s); anns = mirror(anns, s.length); } out.push(rec2doc({ name: `${d.name} – ${a.name}`, seq: s, molType: d.molType, annotations: anns, description: `${a.type} ${a.start + 1}–${a.end} of ${d.name}` })); }));
+        if (!out.length) { toast('No annotations match', true); return false; } Store.checkpoint('Extract annotations'); addDocs(out); toast(`Extracted ${out.length} feature${out.length > 1 ? 's' : ''}`); } }] });
+  }, { enabled: () => seqDocs().length > 0 });
+  cmd('maskAlignment', 'Mask Alignment…', () => {
+    const a = alnDoc();
+    dialog({ title: 'Mask Alignment', body: F.num('gap', 'Remove columns where gaps (or no coverage) exceed this % of sequences', 50, { min: 0, max: 100 }) + F.check('ambig', 'Also remove columns containing N or ambiguity codes', false),
+      buttons: [{ label: 'Cancel' }, { label: 'Mask', primary: true, action: api => { const o = api.vals(); const rows = a.rows.map(r => (' '.repeat(r.start) + r.seq).padEnd(a.ncols, ' ')); const keep = [];
+        for (let c = 0; c < a.ncols; c++) { let g = 0, amb = false; for (const r of rows) { const ch = r[c]; if (ch === '-' || ch === ' ') g++; else if (!/[ACGTU]/i.test(ch) && a.molType !== 'Protein') amb = true; } if (g / rows.length * 100 <= o.gap && !(o.ambig && amb)) keep.push(c); }
+        const nr = a.rows.map((r, k) => { const s = keep.map(c => rows[k][c]).join(''); const st = s.search(/[^ ]/); return { ...r, start: Math.max(0, st), seq: s.trim() === '' ? '' : s.slice(Math.max(0, st)).replace(/ +$/, ''), annotations: [] }; });
+        Store.checkpoint('Mask alignment'); addDocs([{ ...a, id: undefined, name: a.name + ' (masked)', rows: nr, ncols: keep.length, description: `${a.ncols - keep.length} of ${a.ncols} columns removed` }]); toast(`Removed ${fmt(a.ncols - keep.length)} columns`); } }] });
+  }, { enabled: () => !!alnDoc() });
+  cmd('concatenate', 'Concatenate Sequences…', () => {
+    const ds = seqDocs();
+    dialog({ title: 'Concatenate Sequences', body: `<p>Joins ${ds.length} sequences in the order shown in the document table: ${ds.map(d => esc(d.name)).join(' + ')}.</p>` + F.text('name', 'Name', 'Concatenated sequence') + F.check('circ', 'Make the result circular', false), buttons: [{ label: 'Cancel' }, { label: 'Concatenate', primary: true, action: api => { const o = api.vals(); let seq = '', anns = []; ds.forEach(d => { const off = seq.length; seq += Bio.ungap(d.seq); anns.push({ name: d.name, type: 'misc_feature', start: off, end: seq.length, strand: 1 }, ...(d.annotations || []).map(a => ({ ...a, start: a.start + off, end: a.end + off }))); }); Store.checkpoint('Concatenate'); addDocs([rec2doc({ name: o.name, seq, molType: ds[0].molType, topology: o.circ ? 'circular' : 'linear', annotations: anns, description: `${ds.length} sequences joined` })]); } }] });
+  }, { enabled: () => seqDocs().length >= 2 });
+  cmd('consensusSeq', 'Generate Consensus Sequence…', () => {
+    const a = alnDoc();
+    dialog({ title: 'Generate Consensus', body: F.select('thr', 'Threshold', [['0', 'Majority (highest frequency)'], ['0.5', '50% — otherwise N'], ['0.75', '75% — otherwise N'], ['0.9', '90% — otherwise N']], '0') + F.check('gaps', 'Remove gaps from the result', true) + F.check('trim', 'Trim columns without coverage at the ends', true), buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, action: api => {
+      const o = api.vals(); const sub = a.subtype === 'contig' ? a.rows.filter(r => !r.ref) : a.rows; let s = Bio.consensus(sub, a.ncols, { threshold: +o.thr, noCoverage: '?' }).seq;
+      if (o.trim) s = s.replace(/^\?+|\?+$/g, ''); s = s.replace(/\?/g, 'N'); if (o.gaps) s = s.replace(/-/g, '');
+      Store.checkpoint('Consensus'); addDocs([rec2doc({ name: a.name + ' consensus', seq: s, molType: a.molType || 'DNA', description: `Consensus of ${sub.length} sequences` })]);
+    } }] });
+  }, { enabled: () => !!alnDoc() });
+  cmd('preferences', 'Preferences…', () => dialog({ title: 'Preferences',
+    body: '<div class="section-h">Alignment scoring (nucleotide)</div>' + F.row(F.num('match', 'Match', S.align.match), F.num('mismatch', 'Mismatch', S.align.mismatch), F.num('gapOpen', 'Gap open', S.align.gapOpen), F.num('gapExtend', 'Gap extend', S.align.gapExtend)) +
+      '<div class="section-h">Read mapping defaults</div>' + F.row(F.num('minIdentity', 'Minimum identity (%)', S.align.minIdentity), F.num('k', 'Seed word length', S.align.k)) +
+      '<div class="section-h">Appearance</div>' + F.select('theme', 'Theme', [['system', 'Follow system'], ['light', 'Light'], ['dark', 'Dark']], S.theme),
+    buttons: [{ label: 'Reset defaults', action: () => { S.align = { ...App.DEFAULT_ALIGN }; Object.assign(S.view, App.DEFAULT_VIEW); App.savePrefs(); App.renderViewer(); toast('Defaults restored'); } }, { label: 'Cancel' }, { label: 'Save', primary: true, action: api => { const o = api.vals(); ['match', 'mismatch', 'gapOpen', 'gapExtend', 'minIdentity', 'k'].forEach(k => { if (o[k] != null) S.align[k] = o[k]; }); App.savePrefs(); App.setTheme(o.theme); toast('Preferences saved'); } }] }), { key: 'Ctrl+Shift+P' });
+
+  // ============ Annotate & Predict ============
+  cmd('addAnnotation', 'Add Annotation…', () => {
+    const v = V(), d = curDoc(); const i = vsel();
+    const ri = i && i.r0 >= 0 ? i.r0 : Math.max(0, v.m.refIndex); const row = d.type === 'sequence' ? v.m.rows[0] : d.rows[ri];
+    const len = Bio.ungap(row.seq).length; const s = i ? v.ungappedAt(row, i.c0) : 0, e = i ? Math.max(s + 1, v.ungappedAt(row, i.c1)) : len;
+    App.editAnnotationDlg(row, { name: '', type: 'misc_feature', start: s, end: e, strand: 1 }, true);
+  }, { enabled: () => !!V() && (curDoc()?.type === 'sequence' || curDoc()?.type === 'alignment') });
+  cmd('editAnnotation', 'Edit Selected Annotation…', () => { const h = V().selAnn; App.editAnnotationDlg(h.row, h.a); }, { enabled: () => !!V()?.selAnn });
+  cmd('deleteAnnotation', 'Delete Selected Annotation', () => { const v = V(), h = v.selAnn, d = curDoc(); Store.checkpoint('Delete annotation'); h.row.annotations.splice(h.row.annotations.indexOf(h.a), 1); if (d.type === 'sequence') d.annotations = h.row.annotations; v.selAnn = null; Store.touch(d); Store.commit(); v.invalidate(); App.renderViewer(true); toast(`Deleted ${h.a.name}`); }, { enabled: () => !!V()?.selAnn });
+  cmd('findORFs', 'Find ORFs…', () => {
+    const ds = dnaDocs();
+    dialog({ title: 'Find ORFs', body: F.row(F.num('min', 'Minimum length (codons)', 100, { min: 10 }), F.select('start', 'Start codon', [['atg', 'ATG only'], ['any', 'Any (stop to stop)']], 'atg')) + F.check('nested', 'Skip ORFs that lie inside a larger ORF on the same strand', true) + F.check('replace', 'Replace ORF annotations from a previous run', true),
+      buttons: [{ label: 'Cancel' }, { label: 'Find', primary: true, action: api => { const o = api.vals(); Store.checkpoint('Find ORFs'); let total = 0;
+        ds.forEach(d => { let orfs = Bio.findORFs(d.seq, d.topology === 'circular', o.min, o.start === 'atg'); if (o.nested) orfs = orfs.filter(x => !orfs.some(y => y !== x && y.strand === x.strand && y.start <= x.start && y.end >= x.end && (y.end - y.start) > (x.end - x.start))); if (o.replace) d.annotations = (d.annotations || []).filter(a => a.type !== 'ORF'); d.annotations = d.annotations || []; orfs.forEach((x, k) => d.annotations.push({ name: `ORF ${k + 1} (${Math.round((x.end - x.start) / 3) - 1} aa)`, type: 'ORF', start: x.start, end: x.end, strand: x.strand })); total += orfs.length; Store.touch(d); });
+        Store.commit(); V()?.invalidate(); App.renderViewer(true); App.renderTable(); toast(`Found ${total} ORF${total === 1 ? '' : 's'}`); } }] });
+  }, { enabled: () => dnaDocs().length > 0 });
+  cmd('findMotif', 'Find Motifs…', () => {
+    const ds = seqDocs(); const prot = ds.every(d => d.molType === 'Protein');
+    dialog({ title: 'Find Motifs', body: F.row(F.text('m', 'Motif (IUPAC)', prot ? 'N*[ST]' : 'TATAAT'), F.text('name', 'Annotation name', 'motif')) + F.row(F.num('mm', 'Mismatches', 0, { min: 0, max: 5 }), F.select('type', 'Annotation type', ['motif', 'misc_feature', 'primer_bind', 'regulatory'], 'motif')) + (prot ? '' : F.check('both', 'Both strands', true)),
+      buttons: [{ label: 'Cancel' }, { label: 'Annotate', primary: true, action: api => { const o = api.vals(); if (!o.m.trim()) return false; Store.checkpoint('Find motifs'); let n = 0;
+        ds.forEach(d => { const hits = Bio.findMotif(Bio.ungap(d.seq), o.m.replace(/[^A-Za-z*]/g, ''), { bothStrands: o.both, mismatches: o.mm, protein: d.molType === 'Protein' }); d.annotations = d.annotations || []; hits.forEach(h => d.annotations.push({ name: o.name || o.m, type: o.type, start: h.start, end: h.end, strand: h.strand })); n += hits.length; if (hits.length) Store.touch(d); });
+        Store.commit(); V()?.invalidate(); App.renderViewer(true); toast(`${n} match${n === 1 ? '' : 'es'} annotated`); } }] });
+  }, { enabled: () => seqDocs().length > 0 });
+  cmd('transferAnnotations', 'Annotate from Reference…', () => {
+    const targets = dnaDocs(); const sources = Store.db.docs.filter(d => d.type === 'sequence' && d.molType !== 'Protein' && (d.annotations || []).length && d.folderId !== 'trash' && !S.sel.includes(d.id));
+    if (!sources.length) return toast('No other annotated sequences found in the database', true);
+    dialog({ title: 'Annotate from Reference', body: F.select('src', 'Copy annotations from', sources.map(d => [d.id, `${d.name} (${d.annotations.length} annotations)`]), sources[0].id) + F.num('id', 'Minimum identity (%)', 90, { min: 60, max: 100 }) + F.note(`Each annotation of the reference (≥ 15 bp) is searched in ${targets.length} target sequence${targets.length > 1 ? 's' : ''}; matches covering ≥ 90% of the feature are copied.`),
+      buttons: [{ label: 'Cancel' }, { label: 'Annotate', primary: true, action: api => busy('Transferring annotations', () => { const o = api.vals(); const src = Store.doc(o.src); let n = 0; Store.checkpoint('Transfer annotations');
+        targets.forEach(t => { t.annotations = t.annotations || []; for (const a of src.annotations) { if (a.end - a.start < 15) continue; const q = src.seq.slice(a.start, a.end); const [h] = Bio.similaritySearch(q, [{ docId: t.id, rowIndex: 0, name: t.name, seq: t.seq }]); if (!h || h.identity * 100 < o.id || h.coverage < 0.9) continue; if (t.annotations.some(x => x.name === a.name && x.start === h.tStart)) continue; t.annotations.push({ ...a, start: h.tStart, end: h.tEnd, strand: (a.strand || 1) * h.strand, qualifiers: { ...(a.qualifiers || {}), note: `transferred from ${src.name}, ${(h.identity * 100).toFixed(1)}% identity` } }); n++; } Store.touch(t); });
+        Store.commit(); V()?.invalidate(); App.renderViewer(true); toast(`Transferred ${n} annotation${n === 1 ? '' : 's'}`); }) }] });
+  }, { enabled: () => dnaDocs().length > 0 });
+  cmd('clearAnnotations', 'Remove Annotations…', () => {
+    const ds = seqDocs(); const types = [...new Set(ds.flatMap(d => (d.annotations || []).map(a => a.type)))]; if (!types.length) return toast('No annotations to remove', true);
+    dialog({ title: 'Remove Annotations', body: F.select('t', 'Type', [['*', 'All annotations'], ...types], types.includes('ORF') ? 'ORF' : '*'), buttons: [{ label: 'Cancel' }, { label: 'Remove', danger: true, action: api => { const t = api.vals().t; Store.checkpoint('Remove annotations'); ds.forEach(d => { d.annotations = t === '*' ? [] : (d.annotations || []).filter(a => a.type !== t); Store.touch(d); }); Store.commit(); V()?.invalidate(); App.renderViewer(true); } }] });
+  }, { enabled: () => seqDocs().length > 0 });
+
+  // ============ Help ============
+  cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[
+    ['Ctrl O', 'Import files'], ['Ctrl V', 'Paste sequences / FASTA / GenBank from the clipboard'], ['Ctrl Alt N', 'New sequence'], ['Ctrl Shift N', 'New folder'], ['Ctrl S', 'Save'], ['Ctrl Z / Ctrl Y', 'Undo / redo'],
+    ['Delete', 'Move selected documents to Deleted Items'], ['F2', 'Rename document or folder'], ['Ctrl F, F3, Shift F3', 'Find in document, next, previous'], ['Ctrl G', 'Go to base'], ['Ctrl D', 'Next annotation'],
+    ['Ctrl + / Ctrl − / Ctrl 0', 'Zoom in / out / fit'], ['Ctrl + mouse wheel', 'Zoom around the pointer'], ['Shift + mouse wheel', 'Scroll sideways'], ['Alt ← / Alt →', 'Back / forward'], ['Ctrl Shift L', 'Toggle dark mode'],
+    ['Ctrl R / Ctrl U', 'Mark read / unread'], ['Ctrl A', 'Select all (documents or columns)'], ['Ctrl C', 'Copy selection or documents (FASTA)'], ['Drag rows → folder', 'Move documents'], ['Shift-drag in viewer', 'Extend the selection']].map(([k, v]) => `<span><span class="kbd">${k}</span></span><span>${v}</span>`).join('')}</div>` }));
+  cmd('guide', 'Quick Tour', () => dialog({ title: 'Quick Tour', wide: true, body: `
+    <p><b>Sources</b> (left) holds your folders. Drag documents onto a folder to move them; right-click for more.</p>
+    <p><b>Documents</b> (top) lists the selected folder. Click to view, Ctrl/Shift-click to select several. Columns are sortable and resizable.</p>
+    <p><b>Viewer</b> (bottom) has tabs per document type: Map and Sequence View for plasmids, Contig View with coverage for assemblies, Tree View, Virtual Gel and more. Drag across bases to select; the status bar reports columns and ungapped positions.</p>
+    <p><b>Typical workflow</b>: import your Sanger reads and a reference → select them → Align/Assemble → Map to Reference → inspect disagreements (coloured ticks) → Generate Consensus → Find ORFs → Translate.</p>
+    <p>Your workspace is stored in this browser. Use <b>File → Back Up Data</b> regularly to keep a copy.</p>` }));
+  cmd('about', 'About Helix Workbench', () => dialog({ title: 'About Helix Workbench', body: `<p>A desktop-style molecular biology workbench that runs entirely in your browser: sequence viewing and editing, annotations, plasmid maps, read mapping, de novo and multiple alignment, NJ/UPGMA trees, primer design, restriction digests with virtual gels and local similarity search.</p><p>No data leaves this browser. ${Store.persistent ? 'Workspace saved in browser storage.' : 'Browser storage is unavailable here, so changes last only for this session — use Back Up Data.'}</p><p class="note">Version 1.0 · ${fmt(Store.db.docs.length)} documents in workspace</p>` }));
+
+  // ============ Workflows ============
+  App.WORKFLOWS.push(
+    { name: 'Map reads to the longest selected sequence', run: () => run('mapToRef') },
+    { name: 'Align selected sequences and build a NJ tree', run: () => run('tree') },
+    { name: 'Find ORFs ≥ 100 codons, then extract them', run: () => { const ds = dnaDocs(); if (!ds.length) return toast('Select nucleotide sequences', true); Store.checkpoint('Workflow: ORFs'); const out = []; ds.forEach(d => Bio.findORFs(d.seq, d.topology === 'circular', 100).forEach((x, k) => { let s = d.seq.slice(x.start, x.end); if (x.strand < 0) s = Bio.revcomp(s); out.push(rec2doc({ name: `${d.name} ORF ${k + 1}`, seq: s, description: `${x.start + 1}–${x.end} ${x.strand < 0 ? 'reverse' : 'forward'}` })); })); if (!out.length) return toast('No ORFs of 100+ codons found'); addDocs(out); toast(`Extracted ${out.length} ORFs`); } },
+    { name: 'Translate every CDS annotation', run: () => { const ds = dnaDocs(); Store.checkpoint('Workflow: translate CDS'); const out = []; ds.forEach(d => (d.annotations || []).filter(a => a.type === 'CDS').forEach(a => { let s = d.seq.slice(a.start, a.end); if (a.strand < 0) s = Bio.revcomp(s); out.push(rec2doc({ name: a.name.replace(/ CDS$/, ''), seq: Bio.translate(s).replace(/\*$/, ''), molType: 'Protein', description: `from ${d.name}` })); })); if (!out.length) return toast('No CDS annotations in the selection', true); addDocs(out); toast(`Translated ${out.length} CDS`); } },
+    { name: 'Digest with EcoRI + HindIII → virtual gel', run: () => { const ds = dnaDocs(); if (!ds.length) return toast('Select nucleotide sequences', true); Store.checkpoint('Workflow: digest'); const en = ['EcoRI', 'HindIII']; addDocs([{ type: 'gel', name: 'EcoRI + HindIII digest', enzymes: en, description: `Virtual digest of ${ds.length} sequences`, lanes: ds.map(d => ({ name: d.name, sizes: Bio.digest(d.seq, d.topology === 'circular', en).fragments.map(f => f.length) })) }]); } },
+  );
+
+  App.init();
+})();
