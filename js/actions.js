@@ -291,11 +291,11 @@
     const api = dialog({ title: `Design Primers — ${d.name}`, wide: true,
       body: F.row(F.num('ts', 'Target start', ts + 1, { min: 1, max: L }), F.num('te', 'Target end', te, { min: 1, max: L }), F.num('pmin', 'Product min (bp)', Math.max(80, te - ts + 40)), F.num('pmax', 'Product max (bp)', Math.max(400, te - ts + 400))) +
         F.row(F.num('lmin', 'Length min', 18), F.num('lmax', 'Length max', 25), F.num('tmin', 'Tm min (°C)', 54), F.num('topt', 'Tm optimum', 60), F.num('tmax', 'Tm max', 65)) +
-        `<div class="grid-tools"><button class="btn" type="button" data-go>Find primer pairs</button><span class="note" data-msg>${i ? 'Target taken from your selection.' : 'Tip: select the target region in the sequence view before opening this dialog.'}</span></div><div class="result-box"><table class="grid"><thead><tr><th></th><th>Forward (5′→3′)</th><th>Tm</th><th>Reverse (5′→3′)</th><th>Tm</th><th>Product</th></tr></thead><tbody data-res><tr><td colspan="6" class="note">Press “Find primer pairs”.</td></tr></tbody></table></div>`,
+        `<div class="grid-tools"><button class="btn" type="button" data-go>Find primer pairs</button><span class="note" data-msg>${i ? 'Target taken from your selection.' : 'Tip: select the target region in the sequence view before opening this dialog.'}</span></div><div class="result-box"><table class="grid"><thead><tr><th></th><th>Forward (5′→3′)</th><th>Tm</th><th>Reverse (5′→3′)</th><th>Tm</th><th>Product</th><th>Structure</th></tr></thead><tbody data-res><tr><td colspan="6" class="note">Press “Find primer pairs”.</td></tr></tbody></table></div>`,
       buttons: [{ label: 'Close' }, { label: 'Save as documents', action: () => save(false) }, { label: 'Add as annotations', primary: true, action: () => save(true) }] });
     const go = () => {
       const o = api.vals(); pairs = Bio.designPrimers(d.seq, { targetStart: o.ts - 1, targetEnd: o.te, prodMin: o.pmin, prodMax: o.pmax, lenMin: o.lmin, lenMax: o.lmax, tmMin: o.tmin, tmMax: o.tmax, tmOpt: o.topt });
-      $('[data-res]', api.form).innerHTML = pairs.length ? pairs.map((p, k) => `<tr><td><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'} aria-label="Pair ${k + 1}"></td><td style="font-family:var(--font-mono)">${p.f.seq}</td><td class="num">${p.f.tm.toFixed(1)}</td><td style="font-family:var(--font-mono)">${p.r.seq}</td><td class="num">${p.r.tm.toFixed(1)}</td><td class="num">${fmt(p.product)} bp</td></tr>`).join('') : '<tr><td colspan="6">No pairs found. Widen the product size or Tm range.</td></tr>';
+      $('[data-res]', api.form).innerHTML = pairs.length ? pairs.map((p, k) => `<tr><td><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'} aria-label="Pair ${k + 1}"></td><td style="font-family:var(--font-mono)">${p.f.seq}</td><td class="num">${p.f.tm.toFixed(1)}</td><td style="font-family:var(--font-mono)">${p.r.seq}</td><td class="num">${p.r.tm.toFixed(1)}</td><td class="num">${fmt(p.product)} bp</td><td>${(() => { const w = [...Bio.primerWarnings(p.f.seq, p.r.seq), ...Bio.primerWarnings(p.r.seq)]; return w.length ? `<span style="color:var(--${w.some(x => x.level === 'bad') ? 'bad' : 'warn'})">${w.length} issue${w.length > 1 ? 's' : ''}</span>` : '<span style="color:var(--good)">clean</span>'; })()}</td></tr>`).join('') : '<tr><td colspan="6">No pairs found. Widen the product size or Tm range.</td></tr>';
     };
     $('[data-go]', api.form).onclick = go; go();
     function save(asAnn) {
@@ -307,15 +307,17 @@
   }, { enabled: () => !!curSeqDoc() && curSeqDoc().molType !== 'Protein' });
   cmd('primerTm', 'Characterize Primers…', () => {
     const pre = dnaDocs().filter(d => d.seq.length <= 60).map(d => d.name.replace(/\s+/g, '_') + ' ' + d.seq).join('\n');
-    const api = dialog({ title: 'Characterize Primers', wide: true, body: F.area('p', 'One primer per line (optionally “name sequence”)', pre || 'M13F GTAAAACGACGGCCAGT\nM13R CAGGAAACAGCTATGAC') + F.row(F.num('na', 'Na⁺ (mM)', 50), F.num('conc', 'Primer (nM)', 500)) + '<div class="result-box"><table class="grid"><thead><tr><th>Name</th><th>Length</th><th>Tm (°C)</th><th>GC</th><th>3′ GC clamp</th><th>MW (Da)</th></tr></thead><tbody data-r></tbody></table></div>' + F.note('Tm uses SantaLucia (1998) nearest-neighbour parameters; sequences shorter than 14 nt use the Wallace rule.'), buttons: [{ label: 'Close', primary: true }] });
-    const upd = () => { const o = api.vals(); $('[data-r]', api.form).innerHTML = o.p.split('\n').map(l => l.trim()).filter(Boolean).map((l, k) => { const parts = l.split(/\s+/); const seq = Bio.clean(parts.length > 1 ? parts.slice(1).join('') : parts[0]); const name = parts.length > 1 ? parts[0] : `Primer ${k + 1}`; if (!seq) return ''; const clamp = seq.slice(-5).replace(/[AT]/g, '').length; return `<tr><td>${esc(name)}</td><td class="num">${seq.length}</td><td class="num">${Bio.tm(seq, (o.na || 50) / 1000, (o.conc || 500) * 1e-9).toFixed(1)}</td><td class="num">${(Bio.gc(seq) * 100).toFixed(0)}%</td><td>${clamp}/5 ${clamp >= 1 && clamp <= 3 ? '✓' : '⚠'}</td><td class="num">${fmt(Math.round(Bio.molWeight(seq, 'DNA')))}</td></tr>`; }).join(''); };
+    const api = dialog({ title: 'Characterize Primers', wide: true, body: F.area('p', 'One primer per line (optionally “name sequence”)', pre || 'M13F GTAAAACGACGGCCAGT\nM13R CAGGAAACAGCTATGAC') + F.row(F.num('na', 'Na⁺ (mM)', 50), F.num('conc', 'Primer (nM)', 500)) + '<div class="result-box"><table class="grid"><thead><tr><th>Name</th><th>Length</th><th>Tm (°C)</th><th>GC</th><th>3′ GC clamp</th><th>MW (Da)</th><th>Structure</th></tr></thead><tbody data-r></tbody></table></div>' + F.note('Tm uses SantaLucia (1998) nearest-neighbour parameters; sequences shorter than 14 nt use the Wallace rule.'), buttons: [{ label: 'Close', primary: true }] });
+    const upd = () => { const o = api.vals();
+      const lines = o.p.split('\n').map(l => l.trim()).filter(Boolean);
+      const all = lines.map(l => { const q = l.split(/\s+/); return Bio.clean(q.length > 1 ? q.slice(1).join('') : q[0]); }).filter(Boolean);
+      $('[data-r]', api.form).innerHTML = lines.map((l, k) => { const parts = l.split(/\s+/); const seq = Bio.clean(parts.length > 1 ? parts.slice(1).join('') : parts[0]); const name = parts.length > 1 ? parts[0] : `Primer ${k + 1}`; if (!seq) return ''; const clamp = seq.slice(-5).replace(/[AT]/g, '').length; const w = Bio.primerWarnings(seq, all.find(x => x !== seq));
+      const wtxt = w.length ? w.map(x => `<span style="color:var(--${x.level})">${esc(x.text)}</span>`).join('<br>') : '<span style="color:var(--good)">clean</span>';
+      return `<tr><td>${esc(name)}</td><td class="num">${seq.length}</td><td class="num">${Bio.tm(seq, (o.na || 50) / 1000, (o.conc || 500) * 1e-9).toFixed(1)}</td><td class="num">${(Bio.gc(seq) * 100).toFixed(0)}%</td><td>${clamp}/5 ${clamp >= 1 && clamp <= 3 ? '✓' : '⚠'}</td><td class="num">${fmt(Math.round(Bio.molWeight(seq, 'DNA')))}</td><td>${wtxt}</td></tr>`; }).join(''); };
     api.form.addEventListener('input', upd); upd();
   });
 
   // ============ Cloning ============
-  function enzymeGrid(seqs, circular, checked) {
-    return `<div class="enz-grid">${Bio.ENZYMES.map(e => { const n = seqs.length === 1 ? Bio.findSites(seqs[0], circular, [e]).length : null; return `<label><input type="checkbox" name="enz" value="${e.name}" ${checked(e, n) ? 'checked' : ''}>${e.name}${n != null ? ` <small>(${n})</small>` : ''}</label>`; }).join('')}</div>`;
-  }
   cmd('digest', 'Restriction Digest…', () => {
     const ds = dnaDocs(); const seqs = ds.map(d => d.seq);
     const api = dialog({ title: `Restriction Digest (${ds.length} sequence${ds.length > 1 ? 's' : ''})`, wide: true,
@@ -422,6 +424,10 @@
     const ds = seqDocs(); const types = [...new Set(ds.flatMap(d => (d.annotations || []).map(a => a.type)))]; if (!types.length) return toast('No annotations to remove', true);
     dialog({ title: 'Remove Annotations', body: F.select('t', 'Type', [['*', 'All annotations'], ...types], types.includes('ORF') ? 'ORF' : '*'), buttons: [{ label: 'Cancel' }, { label: 'Remove', danger: true, action: api => { const t = api.vals().t; Store.checkpoint('Remove annotations'); ds.forEach(d => { d.annotations = t === '*' ? [] : (d.annotations || []).filter(a => a.type !== t); Store.touch(d); }); Store.commit(); V()?.invalidate(); App.renderViewer(true); } }] });
   }, { enabled: () => seqDocs().length > 0 });
+
+  function enzymeGrid(seqs, circular, checked) {
+    return `<div class="enz-grid">${Bio.ENZYMES.map(e => { const n = seqs.length === 1 ? Bio.findSites(seqs[0], circular, [e]).length : null; return `<label><input type="checkbox" name="enz" value="${e.name}" ${checked(e, n) ? 'checked' : ''}>${e.name}${n != null ? ` <small>(${n})</small>` : ''}</label>`; }).join('')}</div>`;
+  }
 
   // ============ comparison, PCR and assembly ============
   cmd('dotPlot', 'Dot Plot…', () => {
@@ -535,6 +541,133 @@
       } }],
     });
   }, { enabled: () => dnaDocs().length > 0 });
+
+  cmd('bootstrap', 'Bootstrap Support…', () => {
+    const a = alnDoc();
+    dialog({
+      title: 'Bootstrap Support',
+      body: `<p>Resamples the ${fmt(a.ncols)} alignment columns with replacement, rebuilds the tree each time, and scores every clade of the original tree by how often it comes back.</p>`
+        + F.row(F.num('reps', 'Replicates', 100, { min: 10, max: 1000 }), F.select('method', 'Method', [['nj', 'Neighbor-Joining'], ['upgma', 'UPGMA']], 'nj'), F.select('model', 'Distance', [['JC69', 'Jukes-Cantor'], ['p', 'p-distance']], 'JC69'))
+        + F.text('name', 'Name', `${a.name.replace(/ alignment$/, '')} tree`),
+      buttons: [{ label: 'Cancel' }, { label: 'Build', primary: true, action: api => busy('Resampling', () => {
+        const o = api.vals();
+        const rows = a.rows.filter(r => !(a.subtype === 'contig' && r.ref)).map(r => ({ name: r.name, seq: (' '.repeat(r.start) + r.seq).padEnd(a.ncols, ' ') }));
+        const res = Bio.bootstrapTree(rows, { replicates: o.reps, method: o.method, model: o.model });
+        Store.checkpoint('Bootstrap tree');
+        addDocs([{ type: 'tree', name: o.name, newick: Bio.toNewick(res.tree), method: `${o.method === 'nj' ? 'Neighbor-Joining' : 'UPGMA'}, ${o.model === 'p' ? 'p-distance' : 'Jukes-Cantor'}, ${res.replicates} bootstrap replicates`, description: `${rows.length} taxa, ${res.replicates} replicates` }]);
+        toast(`Built from ${res.replicates} replicates — values below about 70 are weak support`);
+      }) }],
+    });
+  }, { enabled: () => !!alnDoc() && alnDoc().rows.length >= 4 });
+
+  cmd('restrictionClone', 'Restriction Cloning…', () => {
+    const dna = Store.db.docs.filter(x => x.type === 'sequence' && x.molType !== 'Protein' && x.folderId !== 'trash');
+    const sel = dnaDocs();
+    const opts = dna.map(x => [x.id, `${x.name} (${fmt(Bio.ungap(x.seq).length)} bp, ${x.topology || 'linear'})`]);
+    const vecId = (sel.find(x => x.topology === 'circular') || sel[0] || dna[0]).id;
+    const insId = (sel.find(x => x.id !== vecId) || dna.find(x => x.id !== vecId) || dna[0]).id;
+    const api = dialog({
+      title: 'Restriction Cloning', wide: true,
+      body: F.row(F.select('vec', 'Vector', opts, vecId), F.select('ins', 'Insert', opts, insId))
+        + `<div class="fld"><span>Enzymes — pick the ones you would cut both molecules with</span>${enzymeGrid([], false, e => ['EcoRI', 'BamHI'].includes(e.name))}</div>`
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Cut and ligate</button><span class="note" data-msg>Fragments are joined only where the overhangs actually anneal, so an incompatible pair simply will not appear.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>Vector backbone</th><th>Insert</th><th>Orientation</th><th>Product</th></tr></thead><tbody data-res></tbody></table></div>`,
+      buttons: [{ label: 'Cancel' }, { label: 'Create construct', primary: true, action: () => save() }],
+    });
+    let combos = [];
+    const go = () => {
+      const o = api.vals(), enz = o.enz || [];
+      if (enz.length < 1) { $('[data-msg]', api.form).textContent = 'Pick at least one enzyme.'; return; }
+      const v = Store.doc(o.vec), ins = Store.doc(o.ins);
+      const vd = Bio.digestEnds(v.seq, v.topology === 'circular', enz);
+      const id = Bio.digestEnds(ins.seq, ins.topology === 'circular', enz);
+      combos = [];
+      for (const vf of vd.fragments) for (const inf of id.fragments) {
+        if (vf.length < 200) continue;
+        const prod = Bio.ligate(vf, inf);
+        if (prod) combos.push({ vf, inf, prod, v, ins });
+      }
+      combos.sort((a, b) => b.vf.length - a.vf.length || a.prod.seq.length - b.prod.seq.length);
+      combos = combos.slice(0, 12);
+      $('[data-msg]', api.form).textContent = `${v.name}: ${vd.fragments.length} fragment${vd.fragments.length === 1 ? '' : 's'} · ${ins.name}: ${id.fragments.length}`;
+      $('[data-res]', api.form).innerHTML = combos.length
+        ? combos.map((c, k) => `<tr><td><input type="radio" name="combo" value="${k}" ${k ? '' : 'checked'} aria-label="Construct ${k + 1}"></td><td class="num">${fmt(c.vf.length)} bp <span class="note">${esc(c.vf.leftEnzyme || 'end')}…${esc(c.vf.rightEnzyme || 'end')}</span></td><td class="num">${fmt(c.inf.length)} bp</td><td>${c.prod.flipped ? 'reverse' : 'forward'}</td><td class="num">${fmt(c.prod.seq.length)} bp circular</td></tr>`).join('')
+        : '<tr><td colspan="5">No pair of fragments has annealing ends. Check that both molecules carry the sites, and that the overhangs match.</td></tr>';
+    };
+    $('[data-go]', api.form).onclick = go; go();
+    function save() {
+      const k = +($('input[name=combo]:checked', api.form)?.value ?? -1), c = combos[k];
+      if (!c) { toast('Cut first, then pick a construct.', true); return false; }
+      Store.checkpoint('Restriction cloning');
+      const anns = [];
+      const shift = (list, from, to, delta, flip, len) => (list || []).forEach(a => {
+        if (a.start < from || a.end > to) return;
+        const s0 = flip ? len - (a.end - from) : a.start - from, e0 = flip ? len - (a.start - from) : a.end - from;
+        anns.push({ ...a, start: s0 + delta, end: e0 + delta, strand: flip ? -(a.strand || 1) : a.strand });
+      });
+      shift(c.v.annotations, c.vf.start, c.vf.start + c.vf.length, 0, false, c.vf.length);
+      shift(c.ins.annotations, c.inf.start, c.inf.start + c.inf.length, c.prod.insertStart, c.prod.flipped, c.inf.length);
+      anns.push({ name: `${c.ins.name} insert`, type: 'misc_feature', start: c.prod.insertStart, end: c.prod.insertStart + c.prod.insertLength, strand: c.prod.flipped ? -1 : 1, color: '#4fb0bf' });
+      addDocs([rec2doc({
+        name: `${c.v.name} + ${c.ins.name}`, seq: c.prod.seq, molType: 'DNA', topology: 'circular', annotations: anns,
+        description: `${fmt(c.vf.length)} bp backbone ligated to a ${fmt(c.inf.length)} bp insert, ${c.prod.flipped ? 'reverse' : 'forward'} orientation`,
+      })], c.v.folderId);
+    }
+  }, { enabled: () => Store.db.docs.filter(x => x.type === 'sequence' && x.molType !== 'Protein' && x.folderId !== 'trash').length >= 2 });
+
+  cmd('exportAlignment', 'Export Alignment…', () => {
+    const a = alnDoc() || selDocs().find(x => x.type === 'list');
+    const rows = Bio.alignmentRows(a);
+    let fmtName = 'Clustal';
+    const build = () => fmtName === 'Clustal' ? Bio.toClustal(rows) : fmtName === 'PHYLIP' ? Bio.toPhylip(rows) : fmtName === 'NEXUS' ? Bio.toNexus(rows, a.molType) : rows.map(r => Bio.toFasta(r.name, r.seq)).join('');
+    const ext = () => ({ Clustal: '.aln', PHYLIP: '.phy', NEXUS: '.nex', 'FASTA (aligned)': '.fasta' }[fmtName]);
+    const api = dialog({
+      title: `Export ${a.name}`, wide: true,
+      body: `<div class="grid-tools">${['Clustal', 'PHYLIP', 'NEXUS', 'FASTA (aligned)'].map(f => `<button class="btn${f === 'Clustal' ? ' primary' : ''}" type="button" data-f="${esc(f)}">${esc(f)}</button>`).join('')}</div><pre class="textview" style="max-height:48vh"></pre>`
+        + F.note('PHYLIP truncates names to ten characters, as the format requires.'),
+      buttons: [{ label: 'Copy', action: () => { App.copyText(build()); return false; } }, ...(App.embedded ? [] : [{ label: 'Download', action: () => { App.download(a.name.replace(/\W+/g, '_') + ext(), build()); return false; } }]), { label: 'Close', primary: true }],
+    });
+    const show = () => { $('.textview', api.form).textContent = build().slice(0, 300000); $$('[data-f]', api.form).forEach(b => b.classList.toggle('primary', b.dataset.f === fmtName)); };
+    api.form.addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { fmtName = b.dataset.f; show(); } });
+    show();
+  }, { enabled: () => !!alnDoc() || selDocs().some(x => x.type === 'list') });
+
+  cmd('exportFeatures', 'Export Annotations…', () => {
+    const ds = seqDocs().filter(x => (x.annotations || []).length);
+    let kind = 'GFF3';
+    const build = () => ds.map(d => (kind === 'GFF3' ? Bio.toGFF3(d.name, Bio.ungap(d.seq).length, d.annotations) : Bio.toBED(d.name, d.annotations))).join('');
+    const api = dialog({
+      title: 'Export Annotations', wide: true,
+      body: `<div class="grid-tools">${['GFF3', 'BED'].map(f => `<button class="btn${f === 'GFF3' ? ' primary' : ''}" type="button" data-f="${f}">${f}</button>`).join('')}<span class="note">${ds.length} sequence${ds.length === 1 ? '' : 's'}, ${fmt(ds.reduce((n, d) => n + d.annotations.length, 0))} features</span></div><pre class="textview" style="max-height:48vh"></pre>`,
+      buttons: [{ label: 'Copy', action: () => { App.copyText(build()); return false; } }, ...(App.embedded ? [] : [{ label: 'Download', action: () => { App.download(ds[0].name.replace(/\W+/g, '_') + (kind === 'GFF3' ? '.gff3' : '.bed'), build()); return false; } }]), { label: 'Close', primary: true }],
+    });
+    const show = () => { $('.textview', api.form).textContent = build().slice(0, 300000); $$('[data-f]', api.form).forEach(b => b.classList.toggle('primary', b.dataset.f === kind)); };
+    api.form.addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (b) { kind = b.dataset.f; show(); } });
+    show();
+  }, { enabled: () => seqDocs().some(x => (x.annotations || []).length) });
+
+  cmd('importFeatures', 'Annotations from GFF / BED…', () => {
+    const d = curSeqDoc();
+    dialog({
+      title: `Add Annotations to ${d.name}`, wide: true,
+      body: F.area('text', 'Paste GFF3 or BED', '', '##gff-version 3\nchr1\t.\tCDS\t101\t400\t.\t+\t.\tName=myGene')
+        + F.check('replace', 'Remove the existing annotations first', false)
+        + F.note(`Coordinates are read onto this sequence as it stands (${fmt(Bio.ungap(d.seq).length)} bp); the sequence name in the file is ignored. GFF is 1-based inclusive, BED 0-based half-open, and each is read by its own rule.`),
+      buttons: [{ label: 'Cancel' }, { label: 'Add', primary: true, action: api => {
+        const o = api.vals(), text = o.text.trim();
+        if (!text) return false;
+        const feats = /^\s*(track|browser)/.test(text) || !/\t.*\t.*\t\d+\t\d+/.test(text) ? Bio.parseBED(text) : (text.includes('\t') && text.split('\n').some(l => l.split('\t').length >= 8) ? Bio.parseGFF(text) : Bio.parseBED(text));
+        const L = Bio.ungap(d.seq).length;
+        const keep = feats.filter(f => f.start >= 0 && f.end <= L && f.end > f.start);
+        if (!keep.length) { toast(feats.length ? `All ${feats.length} features fall outside this ${fmt(L)} bp sequence.` : 'No features could be read from that text.', true); return false; }
+        Store.checkpoint('Import annotations');
+        if (o.replace) d.annotations = [];
+        d.annotations = [...(d.annotations || []), ...keep.map(f => ({ name: f.name, type: f.type, start: f.start, end: f.end, strand: f.strand, qualifiers: f.qualifiers }))];
+        Store.touch(d); Store.commit(); V()?.invalidate(); App.renderViewer(true);
+        toast(`Added ${keep.length} feature${keep.length === 1 ? '' : 's'}${feats.length > keep.length ? `, skipped ${feats.length - keep.length} outside the sequence` : ''}`);
+      } }],
+    });
+  }, { enabled: () => !!curSeqDoc() });
 
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[

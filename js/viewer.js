@@ -569,7 +569,10 @@ const Views = (() => {
         walk(c);
       }
       if (!nd.children.length) s += `<circle class="tip" cx="${X(nd._d)}" cy="${Y(nd._y)}" r="3"/><text class="tl" x="${X(nd._d) + 8}" y="${Y(nd._y) + 4}">${esc(nd.name)}</text>`;
-      else s += `<circle class="node" cx="${X(nd._d)}" cy="${Y(nd._y)}" r="2.2"/>`;
+      else {
+        s += `<circle class="node" cx="${X(nd._d)}" cy="${Y(nd._y)}" r="2.2"/>`;
+        if (opt.support && nd.support != null) s += `<text class="sup" x="${X(nd._d) - 4}" y="${Y(nd._y) - 4}" text-anchor="end">${Math.round(nd.support)}</text>`;
+      }
     };
     walk(t);
     const sb = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1].find(v => v >= maxD / 5) || 1;

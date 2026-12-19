@@ -446,7 +446,9 @@ const Bio = (() => {
     return cl[0].node;
   }
   function toNewick(t) {
-    const f = n => (n.children.length ? '(' + n.children.map(f).join(',') + ')' : n.name.replace(/[\s(),:;]/g, '_')) + (n.length != null ? ':' + n.length.toFixed(5) : '');
+    const f = n => (n.children.length
+      ? '(' + n.children.map(f).join(',') + ')' + (n.support != null ? String(Math.round(n.support)) : '')
+      : n.name.replace(/[\s(),:;]/g, '_')) + (n.length != null ? ':' + n.length.toFixed(5) : '');
     return f(t) + ';';
   }
   function parseNewick(s) {
@@ -454,7 +456,10 @@ const Bio = (() => {
     function node() {
       const n = { name: '', children: [], length: 0 };
       if (s[i] === '(') { i++; n.children.push(node()); while (s[i] === ',') { i++; n.children.push(node()); } i++; }
-      let nm = ''; while (i < s.length && !',():;'.includes(s[i])) nm += s[i++]; n.name = nm.trim().replace(/_/g, ' ');
+      let nm = ''; while (i < s.length && !',():;'.includes(s[i])) nm += s[i++];
+      nm = nm.trim();
+      if (n.children.length && /^\d+(\.\d+)?$/.test(nm)) { n.support = parseFloat(nm); n.name = ''; }
+      else n.name = nm.replace(/_/g, ' ');
       if (s[i] === ':') { i++; let l = ''; while (i < s.length && !',();'.includes(s[i])) l += s[i++]; n.length = parseFloat(l) || 0; }
       return n;
     }
@@ -463,17 +468,48 @@ const Bio = (() => {
   function leaves(t) { return t.children.length ? t.children.flatMap(leaves) : [t]; }
 
   // ---------- restriction enzymes ----------
+  // name, recognition site, top-strand cut, bottom-strand cut — both offsets measured from
+  // the start of the site, so cut3 > cut is a 5' overhang, cut3 < cut a 3' one, equal blunt.
+  // Type IIS enzymes cut past their site, which is why their offsets exceed the site length.
   const ENZYMES = [
-    ['AatII', 'GACGTC', 5], ['AgeI', 'ACCGGT', 1], ['ApaI', 'GGGCCC', 5], ['AscI', 'GGCGCGCC', 2], ['AvrII', 'CCTAGG', 1], ['BamHI', 'GGATCC', 1], ['BglII', 'AGATCT', 1], ['BsrGI', 'TGTACA', 1], ['ClaI', 'ATCGAT', 2], ['EagI', 'CGGCCG', 1], ['EcoRI', 'GAATTC', 1], ['EcoRV', 'GATATC', 3], ['HindIII', 'AAGCTT', 1], ['HpaI', 'GTTAAC', 3], ['KpnI', 'GGTACC', 5], ['MluI', 'ACGCGT', 1], ['NcoI', 'CCATGG', 1], ['NdeI', 'CATATG', 2], ['NheI', 'GCTAGC', 1], ['NotI', 'GCGGCCGC', 2], ['NsiI', 'ATGCAT', 5], ['PacI', 'TTAATTAA', 5], ['PstI', 'CTGCAG', 5], ['PvuI', 'CGATCG', 4], ['PvuII', 'CAGCTG', 3], ['SacI', 'GAGCTC', 5], ['SacII', 'CCGCGG', 4], ['SalI', 'GTCGAC', 1], ['ScaI', 'AGTACT', 3], ['SmaI', 'CCCGGG', 3], ['SpeI', 'ACTAGT', 1], ['SphI', 'GCATGC', 5], ['StuI', 'AGGCCT', 3], ['XbaI', 'TCTAGA', 1], ['XhoI', 'CTCGAG', 1], ['XmaI', 'CCCGGG', 1], ['DpnII', 'GATC', 0], ['HaeIII', 'GGCC', 2], ['MspI', 'CCGG', 1], ['TaqI', 'TCGA', 1],
-  ].map(([name, site, cut]) => ({ name, site, cut }));
+    ['AatII', 'GACGTC', 5, 1], ['AflII', 'CTTAAG', 1, 5], ['AgeI', 'ACCGGT', 1, 5], ['ApaI', 'GGGCCC', 5, 1],
+    ['AscI', 'GGCGCGCC', 2, 6], ['AvrII', 'CCTAGG', 1, 5], ['BamHI', 'GGATCC', 1, 5], ['BclI', 'TGATCA', 1, 5],
+    ['BglII', 'AGATCT', 1, 5], ['BspEI', 'TCCGGA', 1, 5], ['BsrGI', 'TGTACA', 1, 5], ['BstBI', 'TTCGAA', 2, 4],
+    ['ClaI', 'ATCGAT', 2, 4], ['DpnII', 'GATC', 0, 4], ['EagI', 'CGGCCG', 1, 5], ['EcoRI', 'GAATTC', 1, 5],
+    ['EcoRV', 'GATATC', 3, 3], ['FseI', 'GGCCGGCC', 6, 2], ['HaeIII', 'GGCC', 2, 2], ['HindIII', 'AAGCTT', 1, 5],
+    ['HpaI', 'GTTAAC', 3, 3], ['KpnI', 'GGTACC', 5, 1], ['MfeI', 'CAATTG', 1, 5], ['MluI', 'ACGCGT', 1, 5],
+    ['MspI', 'CCGG', 1, 3], ['NaeI', 'GCCGGC', 3, 3], ['NcoI', 'CCATGG', 1, 5], ['NdeI', 'CATATG', 2, 4],
+    ['NheI', 'GCTAGC', 1, 5], ['NotI', 'GCGGCCGC', 2, 6], ['NruI', 'TCGCGA', 3, 3], ['NsiI', 'ATGCAT', 5, 1],
+    ['PacI', 'TTAATTAA', 5, 3], ['PstI', 'CTGCAG', 5, 1], ['PvuI', 'CGATCG', 4, 2], ['PvuII', 'CAGCTG', 3, 3],
+    ['SacI', 'GAGCTC', 5, 1], ['SacII', 'CCGCGG', 4, 2], ['SalI', 'GTCGAC', 1, 5], ['SbfI', 'CCTGCAGG', 6, 2],
+    ['ScaI', 'AGTACT', 3, 3], ['SmaI', 'CCCGGG', 3, 3], ['SnaBI', 'TACGTA', 3, 3], ['SpeI', 'ACTAGT', 1, 5],
+    ['SphI', 'GCATGC', 5, 1], ['StuI', 'AGGCCT', 3, 3], ['SwaI', 'ATTTAAAT', 4, 4], ['TaqI', 'TCGA', 1, 3],
+    ['XbaI', 'TCTAGA', 1, 5], ['XhoI', 'CTCGAG', 1, 5], ['XmaI', 'CCCGGG', 1, 5],
+    ['BbsI', 'GAAGAC', 8, 12], ['BsaI', 'GGTCTC', 7, 11], ['BsmBI', 'CGTCTC', 7, 11], ['SapI', 'GCTCTTC', 8, 11],
+  ].map(([name, site, cut, cut3]) => ({ name, site, cut, cut3, iis: cut >= site.length, palindromic: site === site.split('').reverse().map(c => COMP[c]).join('') }));
   function findSites(seq, circular, enzymes = ENZYMES) {
     const s = ungap(seq).toUpperCase(), L = s.length, res = [];
+    if (!L) return res;
     for (const e of enzymes) {
-      const ext = circular ? s + s.slice(0, e.site.length - 1) : s;
-      let i = ext.indexOf(e.site);
-      while (i >= 0) { if (i < L) res.push({ enzyme: e.name, pos: i, cut: (i + e.cut) % L, site: e.site }); i = ext.indexOf(e.site, i + 1); }
+      const reach = Math.max(e.site.length, e.cut3, e.cut) + 1;
+      for (const strand of (e.palindromic ? [1] : [1, -1])) {
+        const pat = strand > 0 ? e.site : revcomp(e.site), m = pat.length;
+        const ext = circular ? s + s.slice(0, Math.min(L, reach)) : s;
+        let i = ext.indexOf(pat);
+        while (i >= 0) {
+          if (i < L) {
+            const rawTop = strand > 0 ? i + e.cut : i + m - e.cut3;
+            const rawBottom = strand > 0 ? i + e.cut3 : i + m - e.cut;
+            const wrap = v => ((v % L) + L) % L;
+            if (circular || (rawTop >= 0 && rawTop <= L && rawBottom >= 0 && rawBottom <= L)) {
+              res.push({ enzyme: e.name, pos: i, strand, site: pat, top: wrap(rawTop), bottom: wrap(rawBottom), cut: wrap(rawTop), overhang: e.cut3 - e.cut, iis: !!e.iis });
+            }
+          }
+          i = ext.indexOf(pat, i + 1);
+        }
+      }
     }
-    return res;
+    return res.sort((a, b) => a.pos - b.pos);
   }
   function digest(seq, circular, enzymeNames) {
     const L = ungap(seq).length;
@@ -846,6 +882,310 @@ const Bio = (() => {
     return { rows, length: s.length, protein: !!protein };
   }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, findORFs, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- variant calling over a contig ----------
+  // Every column where the reads disagree with the reference, with the depth behind each
+  // allele. Low-depth columns are dropped rather than reported as weak evidence.
+  function callVariants(rows, ncols, refRow, opt = {}) {
+    const minDepth = opt.minDepth ?? 2, minFreq = opt.minFreq ?? 0.2;
+    const sub = rows.filter(r => r !== refRow);
+    const { cnt } = columnCounts(sub, ncols);
+    const out = [];
+    for (let c = 0; c < ncols; c++) {
+      const o = cnt[c]; let depth = 0;
+      for (const k in o) if (k !== ' ') depth += o[k];
+      if (depth < minDepth) continue;
+      const k0 = c - (refRow ? refRow.start : 0);
+      const ref = refRow && k0 >= 0 && k0 < refRow.seq.length ? refRow.seq[k0].toUpperCase() : '-';
+      for (const alt in o) {
+        if (alt === ' ' || alt === 'N' || alt === ref) continue;
+        const freq = o[alt] / depth;
+        if (freq < minFreq) continue;
+        out.push({ col: c, ref, alt, count: o[alt], depth, freq, type: ref === '-' ? 'insertion' : alt === '-' ? 'deletion' : 'substitution' });
+      }
+    }
+    return out;
+  }
+  // Does a substitution change the protein? Reads the codon out of the enclosing CDS,
+  // flipping to the coding strand first when the feature runs the other way.
+  function codingEffect(refSeq, ann, pos, alt, codeId) {
+    if (!ann || (ann.type !== 'CDS' && ann.type !== 'gene') || pos < ann.start || pos >= ann.end) return null;
+    let cds = refSeq.slice(ann.start, ann.end), p = pos - ann.start, a = alt.toUpperCase();
+    if (ann.strand < 0) { cds = revcomp(cds); p = cds.length - 1 - p; a = COMP[a] || a; }
+    const ci = Math.floor(p / 3), k = p % 3, codon = cds.substr(ci * 3, 3);
+    if (codon.length < 3) return null;
+    const mutant = codon.slice(0, k) + a + codon.slice(k + 1), map = codeMap(codeId);
+    const from = map[codon] || 'X', to = map[mutant] || 'X';
+    return { residue: ci + 1, codon, mutant, from, to, synonymous: from === to, nonsense: to === '*' && from !== '*', label: `${from}${ci + 1}${to}` };
+  }
+
+  // ---------- tree rooting, ordering and bootstrap ----------
+  function treeGraph(t) {
+    const nodes = [], adj = [];
+    const walk = (n, parent, len) => {
+      const id = nodes.length;
+      nodes.push({ name: n.name, leaf: !n.children.length, support: n.support });
+      adj.push([]);
+      if (parent != null) { adj[parent].push({ to: id, len }); adj[id].push({ to: parent, len }); }
+      n.children.forEach(c => walk(c, id, c.length || 0));
+      return id;
+    };
+    walk(t, null, 0);
+    return { nodes, adj };
+  }
+  function farthestLeaf(adj, nodes, from) {
+    const dist = new Float64Array(nodes.length).fill(-1), prev = new Int32Array(nodes.length).fill(-1);
+    const stack = [from]; dist[from] = 0;
+    while (stack.length) { const u = stack.pop(); for (const { to, len } of adj[u]) if (dist[to] < 0) { dist[to] = dist[u] + len; prev[to] = u; stack.push(to); } }
+    let best = from; for (let i = 0; i < nodes.length; i++) if (nodes[i].leaf && dist[i] > dist[best]) best = i;
+    return { best, dist, prev };
+  }
+  function rerootTree(tree, mode, outgroup) {
+    const { nodes, adj } = treeGraph(tree);
+    let anchor, other, pos;
+    if (mode === 'outgroup') {
+      anchor = nodes.findIndex(n => n.leaf && n.name === outgroup);
+      if (anchor < 0) throw new Error(`“${outgroup}” is not a tip of this tree.`);
+      const e = adj[anchor][0]; other = e.to; pos = e.len / 2;
+    } else {
+      const a = farthestLeaf(adj, nodes, 0).best;
+      const { best: b, dist, prev } = farthestLeaf(adj, nodes, a);
+      const half = dist[b] / 2;
+      let cur = b;
+      while (cur !== a && prev[cur] >= 0) {
+        const p = prev[cur];
+        if (dist[cur] >= half && dist[p] <= half) { anchor = cur; other = p; pos = dist[cur] - half; break; }
+        cur = p;
+      }
+      if (anchor == null) return tree;
+    }
+    const edgeLen = adj[anchor].find(e => e.to === other).len;
+    const build = (u, from, len) => {
+      if (nodes[u].leaf) return { name: nodes[u].name, children: [], length: len };
+      const kids = [];
+      for (const e of adj[u]) if (e.to !== from) kids.push(build(e.to, u, e.len));
+      if (kids.length === 1) { kids[0].length = (kids[0].length || 0) + len; return kids[0]; }
+      return { name: '', children: kids, length: len, support: nodes[u].support };
+    };
+    return { name: '', children: [build(anchor, other, pos), build(other, anchor, Math.max(0, edgeLen - pos))], length: 0 };
+  }
+  function ladderize(tree, ascending = true) {
+    const size = n => (n._size != null ? n._size : (n._size = n.children.length ? n.children.reduce((s, c) => s + size(c), 0) : 1));
+    const walk = n => { n.children.forEach(walk); n.children.sort((a, b) => (ascending ? size(a) - size(b) : size(b) - size(a))); delete n._size; };
+    walk(tree); return tree;
+  }
+  function splitsOf(tree, index, n) {
+    const out = new Set();
+    const walk = node => {
+      const mask = new Uint8Array(n);
+      if (!node.children.length) { const i = index.get(node.name); if (i != null) mask[i] = 1; return mask; }
+      for (const c of node.children) { const m = walk(c); for (let i = 0; i < n; i++) mask[i] |= m[i]; }
+      let size = 0; for (let i = 0; i < n; i++) size += mask[i];
+      if (size > 1 && size < n) out.add(canonicalSplit(mask, n));
+      return mask;
+    };
+    walk(tree);
+    return out;
+  }
+  function canonicalSplit(mask, n) {
+    let a = '', b = '';
+    for (let i = 0; i < n; i++) { a += mask[i] ? '1' : '0'; b += mask[i] ? '0' : '1'; }
+    return a < b ? a : b;
+  }
+  // Non-parametric bootstrap: resample alignment columns with replacement, rebuild the tree
+  // each time, and score each clade of the original tree by how often it reappears.
+  function bootstrapTree(rows, opt = {}) {
+    const reps = Math.max(10, Math.min(1000, opt.replicates || 100));
+    const method = opt.method || 'nj', model = opt.model || 'JC69';
+    const names = rows.map(r => r.name), n = names.length;
+    if (n < 4) throw new Error('Bootstrap support needs at least four sequences.');
+    const build = rs => (method === 'nj' ? neighborJoining(names, distanceMatrix(rs, model)) : upgma(names, distanceMatrix(rs, model)));
+    const base = build(rows);
+    const index = new Map(names.map((x, i) => [x, i]));
+    const ncols = Math.max(...rows.map(r => r.seq.length));
+    const rand = rng(opt.seed || 20260101);
+    const tally = new Map();
+    for (let r = 0; r < reps; r++) {
+      const pickCols = new Int32Array(ncols);
+      for (let c = 0; c < ncols; c++) pickCols[c] = Math.floor(rand() * ncols);
+      const resampled = rows.map(x => { const out = new Array(ncols); for (let c = 0; c < ncols; c++) out[c] = x.seq[pickCols[c]] || '-'; return { name: x.name, seq: out.join('') }; });
+      for (const k of splitsOf(build(resampled), index, n)) tally.set(k, (tally.get(k) || 0) + 1);
+    }
+    const label = node => {
+      const mask = new Uint8Array(n);
+      if (!node.children.length) { const i = index.get(node.name); if (i != null) mask[i] = 1; return mask; }
+      for (const c of node.children) { const m = label(c); for (let i = 0; i < n; i++) mask[i] |= m[i]; }
+      let size = 0; for (let i = 0; i < n; i++) size += mask[i];
+      if (size > 1 && size < n) node.support = Math.round(((tally.get(canonicalSplit(mask, n)) || 0) / reps) * 100);
+      return mask;
+    };
+    label(base);
+    return { tree: base, replicates: reps };
+  }
+
+  // ---------- restriction fragments with real ends ----------
+  function endOf(seq, top, bottom, side, L) {
+    const lo = Math.min(top, bottom), hi = Math.max(top, bottom);
+    const ov = hi > lo ? seq.slice(lo, hi) : '';
+    const kind = bottom === top ? 'blunt' : bottom > top ? "5'" : "3'";
+    return { kind, ov, side };
+  }
+  function digestEnds(seq, circular, enzymeNames) {
+    const s = ungap(seq).toUpperCase(), L = s.length;
+    const chosen = ENZYMES.filter(e => enzymeNames.includes(e.name));
+    const sites = findSites(s, circular, chosen).filter(x => x.top !== x.bottom || true);
+    const cuts = [];
+    const seen = new Set();
+    for (const x of sites) { const k = x.top + ':' + x.bottom; if (seen.has(k)) continue; seen.add(k); cuts.push({ top: x.top, bottom: x.bottom, enzyme: x.enzyme }); }
+    cuts.sort((a, b) => a.top - b.top);
+    if (!cuts.length) return { cuts, fragments: [{ seq: s, start: 0, end: L, length: L, left: { kind: 'blunt', ov: '', side: 'left' }, right: { kind: 'blunt', ov: '', side: 'right' }, leftEnzyme: null, rightEnzyme: null }] };
+    const frags = [];
+    const make = (a, b) => {
+      const start = a ? a.top : 0, end = b ? b.top : L;
+      let body;
+      if (end >= start) body = s.slice(start, end); else body = s.slice(start) + s.slice(0, end);
+      frags.push({
+        seq: body, start, end, length: body.length,
+        left: a ? endOf(s, a.top, a.bottom, 'left', L) : { kind: 'blunt', ov: '', side: 'left' },
+        right: b ? endOf(s, b.top, b.bottom, 'right', L) : { kind: 'blunt', ov: '', side: 'right' },
+        leftEnzyme: a ? a.enzyme : null, rightEnzyme: b ? b.enzyme : null,
+      });
+    };
+    if (circular) { for (let i = 0; i < cuts.length; i++) make(cuts[i], cuts[(i + 1) % cuts.length]); }
+    else { make(null, cuts[0]); for (let i = 0; i < cuts.length - 1; i++) make(cuts[i], cuts[i + 1]); make(cuts[cuts.length - 1], null); }
+    return { cuts, fragments: frags.filter(f => f.length > 0) };
+  }
+  const flipFragment = f => ({
+    ...f, seq: revcomp(f.seq), flipped: !f.flipped,
+    left: { ...f.right, ov: revcomp(f.right.ov), side: 'left' },
+    right: { ...f.left, ov: revcomp(f.left.ov), side: 'right' },
+    leftEnzyme: f.rightEnzyme, rightEnzyme: f.leftEnzyme,
+  });
+  // Two ends anneal when they carry the same single-stranded sequence in top-strand
+  // coordinates and the same chemistry; blunt ends join to any other blunt end.
+  const endsJoin = (right, left) => (right.kind === 'blunt' && left.kind === 'blunt') || (right.kind === left.kind && right.ov.length > 0 && right.ov === left.ov);
+  function ligate(vectorFrag, insertFrag) {
+    for (const ins of [insertFrag, flipFragment(insertFrag)]) {
+      if (!endsJoin(vectorFrag.right, ins.left) || !endsJoin(ins.right, vectorFrag.left)) continue;
+      const joint = vectorFrag.right.kind === 'blunt' ? '' : vectorFrag.right.ov;
+      const closing = ins.right.kind === 'blunt' ? '' : ins.right.ov;
+      return {
+        seq: vectorFrag.seq + joint + ins.seq + closing,
+        circular: true, flipped: !!ins.flipped,
+        vectorLength: vectorFrag.seq.length, insertStart: vectorFrag.seq.length + joint.length, insertLength: ins.seq.length,
+        junctions: [vectorFrag.rightEnzyme, ins.rightEnzyme],
+      };
+    }
+    return null;
+  }
+
+  // ---------- primer secondary structure ----------
+  // Counts the longest run of consecutive complementary bases when a primer is slid against
+  // another sequence, and flags runs that involve the 3' end, where they stall extension.
+  function duplexRun(a, b) {
+    const rb = revcomp(b.toUpperCase()), A = a.toUpperCase();
+    let best = { run: 0, offset: 0, at3: false };
+    for (let off = -(rb.length - 1); off < A.length; off++) {
+      let run = 0, bestRun = 0, bestEnd = -1;
+      for (let i = 0; i < A.length; i++) {
+        const j = i - off;
+        if (j < 0 || j >= rb.length) { run = 0; continue; }
+        if (A[i] === rb[j]) { run++; if (run > bestRun) { bestRun = run; bestEnd = i; } } else run = 0;
+      }
+      if (bestRun > best.run) best = { run: bestRun, offset: off, at3: bestEnd >= A.length - 4 };
+    }
+    return best;
+  }
+  function hairpin(primer) {
+    const p = primer.toUpperCase(), n = p.length;
+    let best = { stem: 0, loop: 0, at3: false };
+    for (let i = 0; i < n - 6; i++) {
+      for (let j = i + 4; j < n; j++) {
+        let stem = 0;
+        while (i - stem >= 0 && j + stem < n && p[i - stem] === COMP[p[j + stem]]) stem++;
+        const loop = j - i - 1;
+        if (stem >= 3 && loop >= 3 && stem > best.stem) best = { stem, loop, at3: j + stem >= n - 3 };
+      }
+    }
+    return best;
+  }
+  function primerWarnings(p, partner) {
+    const w = [], self = duplexRun(p, p), hp = hairpin(p);
+    if (self.run >= 5) w.push({ level: self.at3 || self.run >= 7 ? 'bad' : 'warn', text: `self-dimer ${self.run} bp${self.at3 ? " at the 3′ end" : ''}` });
+    if (hp.stem >= 4) w.push({ level: hp.at3 || hp.stem >= 6 ? 'bad' : 'warn', text: `hairpin stem ${hp.stem} bp, loop ${hp.loop}` });
+    if (partner) { const x = duplexRun(p, partner); if (x.run >= 5) w.push({ level: x.at3 || x.run >= 7 ? 'bad' : 'warn', text: `cross-dimer ${x.run} bp${x.at3 ? " at the 3′ end" : ''}` }); }
+    const runs = p.toUpperCase().match(/(A{4,}|C{4,}|G{4,}|T{4,})/);
+    if (runs) w.push({ level: runs[0].length >= 5 ? 'bad' : 'warn', text: `run of ${runs[0].length} ${runs[0][0]}` });
+    return w;
+  }
+
+  // ---------- extra export formats ----------
+  function alignmentRows(d) {
+    return (d.rows || d.seqs).map(r => ({ name: r.name, seq: d.ncols ? ('-'.repeat(r.start || 0) + r.seq).padEnd(d.ncols, '-').replace(/ /g, '-') : r.seq }));
+  }
+  function toClustal(rows) {
+    const w = 60, len = Math.max(...rows.map(r => r.seq.length));
+    const pad = Math.min(30, Math.max(10, ...rows.map(r => r.name.length)) + 2);
+    let o = 'CLUSTAL W (1.83) multiple sequence alignment\n\n';
+    for (let i = 0; i < len; i += w) {
+      for (const r of rows) o += r.name.replace(/\s+/g, '_').slice(0, pad - 2).padEnd(pad) + r.seq.slice(i, i + w) + '\n';
+      let stars = '';
+      for (let c = i; c < Math.min(len, i + w); c++) { const set = new Set(rows.map(r => r.seq[c])); stars += set.size === 1 && !set.has('-') ? '*' : ' '; }
+      o += ' '.repeat(pad) + stars + '\n\n';
+    }
+    return o;
+  }
+  function toPhylip(rows) {
+    const len = Math.max(...rows.map(r => r.seq.length));
+    let o = ` ${rows.length} ${len}\n`;
+    for (const r of rows) o += r.name.replace(/[\s:,();]/g, '_').slice(0, 10).padEnd(10) + ' ' + r.seq.padEnd(len, '-') + '\n';
+    return o;
+  }
+  function toNexus(rows, molType) {
+    const len = Math.max(...rows.map(r => r.seq.length));
+    const pad = Math.max(...rows.map(r => r.name.length)) + 2;
+    let o = `#NEXUS\n\nBEGIN DATA;\n  DIMENSIONS NTAX=${rows.length} NCHAR=${len};\n  FORMAT DATATYPE=${molType === 'Protein' ? 'PROTEIN' : 'DNA'} MISSING=? GAP=-;\n  MATRIX\n`;
+    for (const r of rows) o += '    ' + r.name.replace(/[\s:,();]/g, '_').padEnd(pad) + r.seq.padEnd(len, '-') + '\n';
+    return o + '  ;\nEND;\n';
+  }
+  function toGFF3(name, length, annotations) {
+    let o = `##gff-version 3\n##sequence-region ${name.replace(/\s+/g, '_')} 1 ${length}\n`;
+    (annotations || []).forEach((a, i) => {
+      const attrs = [`ID=feature${i + 1}`, `Name=${String(a.name).replace(/[;=,]/g, '_')}`];
+      for (const [k, v] of Object.entries(a.qualifiers || {})) if (v) attrs.push(`${k}=${String(v).replace(/[;=,\n]/g, ' ')}`);
+      o += [name.replace(/\s+/g, '_'), 'HelixWorkbench', a.type || 'misc_feature', a.start + 1, a.end, '.', a.strand < 0 ? '-' : a.strand > 0 ? '+' : '.', '.', attrs.join(';')].join('\t') + '\n';
+    });
+    return o;
+  }
+  function toBED(name, annotations) {
+    return (annotations || []).map(a => [name.replace(/\s+/g, '_'), a.start, a.end, String(a.name).replace(/\s+/g, '_'), 0, a.strand < 0 ? '-' : '+'].join('\t')).join('\n') + '\n';
+  }
+  function parseGFF(text) {
+    const out = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line || line[0] === '#') continue;
+      const f = line.split('\t');
+      if (f.length < 8) continue;
+      const start = parseInt(f[3], 10), end = parseInt(f[4], 10);
+      if (!(start >= 1) || !(end >= start)) continue;
+      const attrs = {};
+      (f[8] || '').split(';').forEach(kv => { const i = kv.indexOf('='); if (i > 0) attrs[kv.slice(0, i).trim()] = decodeURIComponent(kv.slice(i + 1).trim()); });
+      out.push({ seqid: f[0], name: attrs.Name || attrs.gene || attrs.ID || f[2], type: f[2], start: start - 1, end, strand: f[6] === '-' ? -1 : f[6] === '+' ? 1 : 0, qualifiers: attrs });
+    }
+    return out;
+  }
+  function parseBED(text) {
+    const out = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line || /^(track|browser|#)/.test(line)) continue;
+      const f = line.split(/\t|\s{2,}/);
+      if (f.length < 3) continue;
+      const start = parseInt(f[1], 10), end = parseInt(f[2], 10);
+      if (!(start >= 0) || !(end > start)) continue;
+      out.push({ seqid: f[0], name: f[3] || 'feature', type: 'misc_feature', start, end, strand: f[5] === '-' ? -1 : 1, qualifiers: {} });
+    }
+    return out;
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;
