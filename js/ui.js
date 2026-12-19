@@ -134,7 +134,7 @@ const App = (() => {
       { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
     Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, { cmd: 'setCode' }, '-', { cmd: 'setReadDir' }, { cmd: 'trimQuality' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
-    'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
+    'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, { cmd: 'detectFeatures' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
     Help: [{ cmd: 'shortcuts' }, { cmd: 'guide' }, '-', { cmd: 'about' }],
   });
   function buildMenubar() {
@@ -364,8 +364,8 @@ const App = (() => {
     if (!d) return [];
     if (d.type === 'sequence') {
       const trace = d.trace ? ['Chromatogram'] : [];
-      if (d.molType === 'Protein') return [...trace, 'Sequence View', 'Annotations', 'Properties', 'Composition', 'Text View', 'Info'];
-      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Composition', 'Text View', 'Info'];
+      if (d.molType === 'Protein') return [...trace, 'Sequence View', 'Annotations', 'Properties', 'Structure', 'Composition', 'Text View', 'Info'];
+      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Fold', 'Composition', 'Text View', 'Info'];
     }
     if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
     if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Lengths Graph', 'Distances', 'Text View', 'Info'];
@@ -580,6 +580,71 @@ const App = (() => {
 
   // ================= other views =================
   const VIEWS = {
+    'Fold': (d, pane) => {
+      const seq = Bio.ungap(d.seq), L = seq.length;
+      const sel = App.viewer?.selectionInfo?.();
+      let from = sel && sel.ungapped >= 6 ? sel.u0 : 0;
+      let to = sel && sel.ungapped >= 6 ? sel.u1 : Math.min(L, 400);
+      const draw = () => {
+        const a = Math.max(0, Math.min(L - 6, (+$('#fdFrom', pane).value || 1) - 1));
+        const b = Math.max(a + 6, Math.min(L, +$('#fdTo', pane).value || L));
+        let fold;
+        try { fold = Bio.foldNucleic(seq.slice(a, b), { minLoop: +$('#fdLoop', pane).value }); }
+        catch (e) { $('#fdOut', pane).innerHTML = `<p class="note" style="color:var(--bad)">${esc(e.message)}</p>`; return; }
+        const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+        const longest = fold.hairpins.slice().sort((x, y) => (y.end - y.start) - (x.end - x.start))[0];
+        $('#fdOut', pane).innerHTML = `<div class="stat-row">
+            ${tile('Region', `${fmt(a + 1)}–${fmt(b)}`, `${fmt(b - a)} bases`)}
+            ${tile('Base pairs', fmt(fold.pairCount), `${Math.round(fold.paired * 100)}% of bases paired`)}
+            ${tile('Hairpins', fmt(fold.hairpins.length), longest ? `longest stem closes at ${fmt(a + longest.start + 1)}` : 'none')}
+            ${tile('Pairing score', fmt(fold.score), 'G·C 3, A·U 2, G·U 1')}
+          </div>
+          <div style="overflow-x:auto">${Views.arcSVG(fold, { width: Math.max(520, Math.min(1200, pane.clientWidth - 40)) })}</div>
+          <div class="section-h">Dot-bracket</div><div class="dotbracket">${esc(fold.dotBracket)}</div>`;
+      };
+      pane.innerHTML = `<div class="grid-tools">
+          <label class="fld check"><span>From</span><input type="number" id="fdFrom" value="${from + 1}" min="1" max="${L}" style="width:92px"></label>
+          <label class="fld check"><span>To</span><input type="number" id="fdTo" value="${to}" min="1" max="${L}" style="width:92px"></label>
+          <label class="fld check"><span>Minimum loop</span><select id="fdLoop">${[3, 4, 5].map(v => `<option ${v === 3 ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <button class="btn primary" type="button" id="fdGo">Fold</button>
+          <span class="note">Maximum weighted pairing, not a free-energy minimum — read it as where the strand could fold back on itself.</span>
+        </div><div id="fdOut"></div>`;
+      $('#fdGo', pane).onclick = draw;
+      if (to - from <= 500) draw(); else $('#fdOut', pane).innerHTML = '<p class="note">Narrow the region and press Fold.</p>';
+    },
+    'Structure': (d, pane) => {
+      const cf = Bio.chouFasman(d.seq), n = cf.length;
+      const pctOf = k => ((cf.counts[k] / n) * 100).toFixed(0) + '%';
+      const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+      pane.innerHTML = `<div class="stat-row">
+          ${tile('Helix', pctOf('H'), `${cf.counts.H} residues`)}
+          ${tile('Strand', pctOf('E'), `${cf.counts.E} residues`)}
+          ${tile('Turn', pctOf('T'), `${cf.counts.T} residues`)}
+          ${tile('Coil', pctOf('C'), `${cf.counts.C} residues`)}
+        </div>
+        <div style="overflow-x:auto">${Views.ribbonSVG(cf, { width: Math.max(520, Math.min(1200, pane.clientWidth - 40)) })}</div>
+        <div class="legend" style="margin:6px 0 2px"><span><i style="background:var(--bad)"></i>helix</span><span><i style="background:var(--cov)"></i>strand</span><span><i style="background:var(--good)"></i>turn</span></div>
+        <div class="section-h">Propensity along the chain</div>
+        <div class="grid-tools"><select id="scWhich"><option value="helix">Helix propensity</option><option value="strand">Strand propensity</option><option value="turn">Turn propensity</option></select><span class="note">Above 1.0 the residue favours that state. Chou &amp; Fasman is a propensity method from the 1970s: treat it as a first sketch, not a structure.</span></div>
+        <div style="overflow-x:auto" id="scPlot"></div>
+        <div class="section-h">Segments</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Type</th><th>From</th><th>To</th><th>Length</th><th>Sequence</th></tr></thead><tbody>
+          ${cf.segments.map(g => `<tr><td><span class="chip"><i style="background:var(--${g.type === 'H' ? 'bad' : g.type === 'E' ? 'cov' : 'good'})"></i>${g.type === 'H' ? 'Helix' : g.type === 'E' ? 'Strand' : 'Turn'}</span></td><td class="num">${fmt(g.start + 1)}</td><td class="num">${fmt(g.end)}</td><td class="num">${fmt(g.end - g.start)}</td><td style="font-family:var(--font-mono)">${esc(Bio.ungap(d.seq).slice(g.start, g.end))}</td></tr>`).join('') || '<tr><td colspan="5" class="note">No helix, strand or turn reaches the minimum length.</td></tr>'}
+        </tbody></table></div>
+        <div class="grid-tools" style="margin-top:12px"><button class="btn" type="button" id="scAnn">Annotate these segments</button></div>`;
+      const plot = () => {
+        const which = $('#scWhich', pane).value;
+        $('#scPlot', pane).innerHTML = Views.profileSVG(cf.profile[which], { label: which + ' propensity', zero: 1, width: Math.max(460, Math.min(1100, pane.clientWidth - 40)) });
+      };
+      $('#scWhich', pane).onchange = plot; plot();
+      $('#scAnn', pane).onclick = () => {
+        Store.checkpoint('Annotate structure');
+        d.annotations = (d.annotations || []).filter(a => a.type !== 'SecStr');
+        cf.segments.forEach(g => d.annotations.push({ name: g.type === 'H' ? 'helix' : g.type === 'E' ? 'strand' : 'turn', type: 'SecStr', start: g.start, end: g.end, strand: 0, color: g.type === 'H' ? '#cf3b2f' : g.type === 'E' ? '#5b86c9' : '#3f9d58' }));
+        Store.touch(d); Store.commit(); App.viewer?.invalidate(); App.renderTable();
+        toast(`Annotated ${cf.segments.length} segments`);
+      };
+    },
     'Variants': (d, pane) => {
       const ref = d.rows.find(r => r.ref) || d.rows[0];
       const refUngapped = Bio.ungap(ref.seq);

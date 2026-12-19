@@ -887,5 +887,58 @@ const Views = (() => {
     return s + '</svg>';
   }
 
-  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
+  // ================= RNA arc diagram =================
+  // Each base pair is an arc over the backbone; arc height follows span, so long-range
+  // pairing reads as a tall sweep and local hairpins as a tight bundle near the line.
+  function arcSVG(fold, opt = {}) {
+    const n = fold.seq.length;
+    const W = Math.max(520, Math.min(opt.width || 1000, 1500)), pad = 26;
+    const inner = W - pad * 2, maxSpan = Math.max(1, ...Array.from(fold.pairs).map((j, i) => (j > i ? j - i : 0)));
+    const H = Math.min(300, 70 + maxSpan / n * 230);
+    const base = H - 34, X = i => pad + (n === 1 ? inner / 2 : (i / (n - 1)) * inner);
+    let s = `<svg class="arc-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Predicted secondary structure">`;
+    s += `<line class="axis" x1="${pad}" x2="${W - pad}" y1="${base}" y2="${base}"/>`;
+    for (let i = 0; i < n; i++) {
+      const j = fold.pairs[i];
+      if (j <= i) continue;
+      const x1 = X(i), x2 = X(j), r = (x2 - x1) / 2;
+      const h = Math.min(base - 8, 14 + ((j - i) / maxSpan) * (base - 26));
+      const kind = (fold.seq[i] + fold.seq[j]);
+      const cls = /GC|CG/.test(kind) ? 'gc' : /GU|UG/.test(kind) ? 'gu' : 'au';
+      s += `<path class="arc ${cls}" d="M${x1.toFixed(1)},${base} A${r.toFixed(1)},${h.toFixed(1)} 0 0 1 ${x2.toFixed(1)},${base}"><title>${fold.seq[i]}${i + 1} · ${fold.seq[j]}${j + 1} (${j - i} nt apart)</title></path>`;
+    }
+    const step = niceStep(70, inner / n);
+    for (let i = Math.max(step, step); i <= n; i += step) s += `<text class="ax" x="${X(i - 1).toFixed(1)}" y="${H - 12}" text-anchor="middle">${fmt(i)}</text>`;
+    if (inner / n >= 7) for (let i = 0; i < n; i++) s += `<text class="nt" x="${X(i).toFixed(1)}" y="${base + 13}" text-anchor="middle" fill="${resColor(fold.seq[i], false)}">${fold.seq[i]}</text>`;
+    s += `<text class="ax" x="${pad}" y="14">${fmt(fold.pairCount)} pairs · ${Math.round(fold.paired * 100)}% of bases paired</text>`;
+    return s + '</svg>';
+  }
+
+  // ================= protein secondary structure ribbon =================
+  function ribbonSVG(cf, opt = {}) {
+    const n = cf.length, W = Math.max(520, Math.min(opt.width || 1000, 1500)), pad = 30;
+    const inner = W - pad * 2, H = 86, mid = 40;
+    const X = i => pad + (i / Math.max(1, n)) * inner;
+    let s = `<svg class="ribbon-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Predicted secondary structure">`;
+    s += `<line class="coil" x1="${pad}" x2="${W - pad}" y1="${mid}" y2="${mid}"/>`;
+    for (const g of cf.segments) {
+      const x1 = X(g.start), x2 = X(g.end), w = Math.max(2, x2 - x1);
+      if (g.type === 'H') {
+        let d = `M${x1.toFixed(1)},${mid}`;
+        const turns = Math.max(1, Math.round(w / 9));
+        for (let k = 0; k < turns; k++) { const a = x1 + (w * k) / turns, b = x1 + (w * (k + 1)) / turns; d += ` C${(a + (b - a) * 0.25).toFixed(1)},${mid - 15} ${(a + (b - a) * 0.75).toFixed(1)},${mid + 15} ${b.toFixed(1)},${mid}`; }
+        s += `<path class="helix" d="${d}"><title>Helix ${g.start + 1}–${g.end} (${g.end - g.start} aa)</title></path>`;
+      } else if (g.type === 'E') {
+        const head = Math.min(9, w * 0.4);
+        s += `<path class="strand" d="M${x1.toFixed(1)},${mid - 7} L${(x2 - head).toFixed(1)},${mid - 7} L${(x2 - head).toFixed(1)},${mid - 11} L${x2.toFixed(1)},${mid} L${(x2 - head).toFixed(1)},${mid + 11} L${(x2 - head).toFixed(1)},${mid + 7} L${x1.toFixed(1)},${mid + 7} Z"><title>Strand ${g.start + 1}–${g.end} (${g.end - g.start} aa)</title></path>`;
+      } else {
+        s += `<path class="turn" d="M${x1.toFixed(1)},${mid} q${(w / 2).toFixed(1)},-11 ${w.toFixed(1)},0"><title>Turn ${g.start + 1}–${g.end}</title></path>`;
+      }
+    }
+    const step = niceStep(70, inner / Math.max(1, n));
+    for (let i = step; i <= n; i += step) s += `<text class="ax" x="${X(i - 1).toFixed(1)}" y="${H - 8}" text-anchor="middle">${fmt(i)}</text>`;
+    return s + '</svg>';
+  }
+
+  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, arcSVG, ribbonSVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
 })();

@@ -256,16 +256,16 @@
         Store.checkpoint('De novo assembly'); addDocs(multi); toast(`${multi.length} contig${multi.length > 1 ? 's' : ''} assembled${singles ? `, ${singles} unassembled` : ''}`);
       }) }] });
   }, { enabled: () => seqRecords().filter(r => r.molType !== 'Protein').length >= 2 });
-  function alignRecs(recs, label) {
+  function alignRecs(recs, label, thorough) {
     const prot = recs.every(r => r.molType === 'Protein'), mixed = !prot && recs.some(r => r.molType === 'Protein');
     if (mixed) throw new Error('Select only nucleotide or only protein sequences.');
     const total = recs.reduce((m, r) => Math.max(m, r.seq.length), 0); if (total > 9000) throw new Error(`Sequences up to 9,000 residues can be aligned (longest is ${fmt(total)}). Use Map to Reference for long references.`);
-    const res = Bio.multipleAlign(recs.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { protein: prot, scoring: prot ? { match: 5, mismatch: -3, gapOpen: -10, gapExtend: -1 } : scoring() });
-    return { type: 'alignment', subtype: recs.length === 2 ? 'pairwise' : 'msa', name: label, molType: prot ? 'Protein' : 'DNA', ncols: res.ncols, rows: res.rows.map((r, i) => ({ ...r, annotations: (recs[i].annotations || []).map(a => ({ ...a })) })), description: `${recs.length} sequences, ${recs.length === 2 ? 'global pairwise (Gotoh)' : 'center-star progressive'} alignment` };
+    const res = Bio.multipleAlign(recs.map(r => ({ name: r.name, seq: r.seq.toUpperCase() })), { thorough, protein: prot, scoring: prot ? { match: 5, mismatch: -3, gapOpen: -10, gapExtend: -1 } : scoring() });
+    return { type: 'alignment', subtype: recs.length === 2 ? 'pairwise' : 'msa', name: label, molType: prot ? 'Protein' : 'DNA', ncols: res.ncols, rows: res.rows.map((r, i) => ({ ...r, annotations: (recs[i].annotations || []).map(a => ({ ...a })) })), description: `${recs.length} sequences, ${recs.length === 2 ? 'global pairwise (Gotoh)' : res.thorough ? 'centre-star alignment, best of every pivot' : 'centre-star progressive'} alignment` };
   }
   cmd('msa', 'Multiple Align…', () => {
     const recs = seqRecords();
-    dialog({ title: 'Multiple Alignment', body: `<p>${recs.length} sequences. Each sequence is aligned globally to the most similar “center” sequence, and the pairwise alignments are merged.</p>` + F.text('name', 'Name', `${recs.length} sequences alignment`), buttons: [{ label: 'Cancel' }, { label: 'Align', primary: true, action: api => busy('Aligning', () => { const d = alignRecs(recs, api.vals().name); Store.checkpoint('Align'); addDocs([d]); toast(`Aligned ${recs.length} sequences · ${(Store.stats(Store.doc(S.sel[0])).pairwise * 100).toFixed(1)}% pairwise identity`); }) }] });
+    dialog({ title: 'Multiple Alignment', body: `<p>${recs.length} sequences. Each sequence is aligned globally to the most similar “center” sequence, and the pairwise alignments are merged.</p>` + F.text('name', 'Name', `${recs.length} sequences alignment`) + F.check('thorough', `Try every sequence as the pivot and keep the best-scoring alignment${recs.length > 16 ? ' (off above 16 sequences)' : ''}`, recs.length <= 8), buttons: [{ label: 'Cancel' }, { label: 'Align', primary: true, action: api => busy('Aligning', () => { const v = api.vals(); const d = alignRecs(recs, v.name, v.thorough); Store.checkpoint('Align'); addDocs([d]); toast(`Aligned ${recs.length} sequences · ${(Store.stats(Store.doc(S.sel[0])).pairwise * 100).toFixed(1)}% pairwise identity`); }) }] });
   }, { enabled: () => seqRecords().length >= 2 });
   cmd('pairwise', 'Pairwise Align', () => busy('Aligning', () => { const r = seqRecords().slice(0, 2); const d = alignRecs(r, `${r[0].name} vs ${r[1].name}`); Store.checkpoint('Pairwise align'); addDocs([d]); toast(`Pairwise identity ${(Store.stats(Store.doc(S.sel[0])).pairwise * 100).toFixed(1)}%`); }), { enabled: () => seqRecords().length === 2 });
   cmd('tree', 'Tree…', () => {
@@ -668,6 +668,33 @@
       } }],
     });
   }, { enabled: () => !!curSeqDoc() });
+
+  cmd('detectFeatures', 'Detect Common Elements…', () => {
+    const ds = dnaDocs();
+    const preview = ds.map(d => ({ d, hits: Bio.detectFeatures(d.seq, d.topology === 'circular') }));
+    const total = preview.reduce((n, x) => n + x.hits.length, 0);
+    dialog({
+      title: 'Detect Common Elements',
+      body: `<p>Scans ${ds.length} sequence${ds.length > 1 ? 's' : ''} for ${Bio.FEATURE_LIBRARY.length} standard cloning elements — promoters, operators, ribosome binding sites, purification and epitope tags, protease sites, recombinase sites and sequencing primer sites — on both strands.</p>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Sequence</th><th>Element</th><th>Position</th><th>Strand</th><th>Mismatches</th></tr></thead><tbody>${
+          preview.flatMap(x => x.hits.map(h => `<tr><td>${esc(x.d.name)}</td><td><span class="chip"><i style="background:${Views.annColor({ type: h.type })}"></i>${esc(h.name)}</span></td><td class="num">${fmt(h.start + 1)}–${fmt(h.end)}</td><td>${h.strand < 0 ? 'reverse' : 'forward'}</td><td class="num">${h.mismatches || '—'}</td></tr>`)).join('')
+          || '<tr><td colspan="5" class="note">No standard element matched.</td></tr>'}</tbody></table></div>`
+        + F.check('strict', 'Exact matches only', false)
+        + F.check('replace', 'Remove elements found by an earlier scan', true),
+      buttons: [{ label: 'Cancel' }, { label: total ? `Annotate ${total}` : 'Annotate', primary: true, action: api => {
+        const o = api.vals(); Store.checkpoint('Detect elements'); let n = 0;
+        ds.forEach(d => {
+          const hits = Bio.detectFeatures(d.seq, d.topology === 'circular', { strict: o.strict });
+          if (o.replace) d.annotations = (d.annotations || []).filter(a => !a.detected);
+          d.annotations = d.annotations || [];
+          hits.forEach(h => d.annotations.push({ name: h.name, type: h.type, start: h.start, end: h.end, strand: h.strand, detected: true, qualifiers: h.mismatches ? { note: `${h.mismatches} mismatch${h.mismatches > 1 ? 'es' : ''} to the reference element` } : {} }));
+          n += hits.length; Store.touch(d);
+        });
+        Store.commit(); V()?.invalidate(); App.renderViewer(true);
+        toast(n ? `Annotated ${n} element${n === 1 ? '' : 's'}` : 'No standard element matched', !n);
+      } }],
+    });
+  }, { enabled: () => dnaDocs().length > 0 });
 
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[

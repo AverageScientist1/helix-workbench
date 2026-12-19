@@ -440,6 +440,20 @@ table.grid { border-collapse: collapse; width: max-content; min-width: 100%; fon
 .prof-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
 .prof-svg .pos { fill: var(--nt-g); opacity: 0.25; }
 .prof-svg .neg { fill: var(--cov); opacity: 0.25; }
+.arc-svg .axis { stroke: var(--line-strong); stroke-width: 1.5; }
+.arc-svg .arc { fill: none; stroke-width: 1.5; opacity: 0.8; transition: opacity var(--dur-1) var(--ease), stroke-width var(--dur-1) var(--ease); }
+.arc-svg .arc:hover { opacity: 1; stroke-width: 3; }
+.arc-svg .arc.gc { stroke: var(--nt-c); }
+.arc-svg .arc.au { stroke: var(--nt-a); }
+.arc-svg .arc.gu { stroke: var(--nt-g); stroke-dasharray: 3 2; }
+.arc-svg .nt { font: 9px var(--font-mono); }
+.arc-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
+.ribbon-svg .coil { stroke: var(--line-strong); stroke-width: 2; }
+.ribbon-svg .helix { fill: none; stroke: var(--bad); stroke-width: 3.5; stroke-linecap: round; }
+.ribbon-svg .strand { fill: var(--cov); stroke: none; }
+.ribbon-svg .turn { fill: none; stroke: var(--good); stroke-width: 2.5; }
+.ribbon-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
+.dotbracket { font: 12px/1.6 var(--font-mono); word-break: break-all; padding: 10px 13px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2); }
 
 /* ============ status bar ============ */
 #statusbar {

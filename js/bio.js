@@ -313,13 +313,11 @@ const Bio = (() => {
     const res = buildAlignment(refSeq, mapped);
     return { ...res, unmapped, mapped };
   }
-  function multipleAlign(seqs, opt = {}) { // center-star
-    if (seqs.length < 2) throw new Error('Select at least two sequences to align.');
-    const K = 8, profiles = seqs.map(s => { const set = new Set(); const u = s.seq.toUpperCase(); for (let i = 0; i + K <= u.length; i++) set.add(u.substr(i, K)); return set; });
-    let ci = 0, bestSum = -1;
-    profiles.forEach((p, i) => { let sum = 0; profiles.forEach((q, j) => { if (i !== j) { let sh = 0; for (const x of p) if (q.has(x)) sh++; sum += sh / Math.max(1, Math.min(p.size, q.size)); } }); if (sum > bestSum) { bestSum = sum; ci = i; } });
-    const center = seqs[ci];
-    const mapped = [];
+  // Centre-star: align everything to one pivot sequence, then merge those pairwise
+  // alignments. The pivot is picked by k-mer similarity; `thorough` instead tries every
+  // sequence as the pivot and keeps whichever alignment scores best by sum of pairs.
+  function alignAround(seqs, ci, opt) {
+    const center = seqs[ci], mapped = [];
     seqs.forEach((s, i) => {
       if (i === ci) return;
       const al = align(s.seq, center.seq, { mode: 'global', protein: opt.protein, ...(opt.scoring || {}) });
@@ -328,8 +326,26 @@ const Bio = (() => {
     const res = buildAlignment(center.seq, mapped);
     const rows = new Array(seqs.length);
     rows[ci] = { name: center.name, start: 0, seq: res.refRow, strand: 1 };
-    res.rows.forEach((r, k) => { const full = '-'.repeat(r.start) + r.seq; rows[mapped[k]._i] = { name: r.name, start: 0, seq: full.padEnd(res.ncols, '-'), strand: 1 }; });
+    res.rows.forEach((r, k) => { rows[mapped[k]._i] = { name: r.name, start: 0, seq: ('-'.repeat(r.start) + r.seq).padEnd(res.ncols, '-'), strand: 1 }; });
     return { rows, ncols: res.ncols, centerIndex: ci };
+  }
+  function multipleAlign(seqs, opt = {}) {
+    if (seqs.length < 2) throw new Error('Select at least two sequences to align.');
+    const K = 8, profiles = seqs.map(s => { const set = new Set(); const u = s.seq.toUpperCase(); for (let i = 0; i + K <= u.length; i++) set.add(u.substr(i, K)); return set; });
+    let ci = 0, bestSum = -1;
+    profiles.forEach((p, i) => {
+      let sum = 0;
+      profiles.forEach((q, j) => { if (i === j) return; let shared = 0; for (const x of p) if (q.has(x)) shared++; sum += shared / Math.max(1, Math.min(p.size, q.size)); });
+      if (sum > bestSum) { bestSum = sum; ci = i; }
+    });
+    if (!opt.thorough || seqs.length > (opt.maxThorough || 16)) return alignAround(seqs, ci, opt);
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < seqs.length; i++) {
+      const cand = alignAround(seqs, i, opt);
+      const score = sumOfPairs(cand.rows, cand.ncols);
+      if (score > bestScore) { bestScore = score; best = cand; }
+    }
+    return { ...best, thorough: true, score: bestScore };
   }
   function deNovoAssemble(reads, opt = {}) {
     const pool = reads.map(r => ({ ...r })).sort((x, y) => y.seq.length - x.seq.length);
@@ -1186,6 +1202,177 @@ const Bio = (() => {
     return out;
   }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- RNA / DNA secondary structure ----------
+  // Nussinov maximum pairing, weighted so a G·C pair outranks A·U and a wobble G·U counts
+  // least. It finds the pairing with most stacking potential, not a free-energy minimum,
+  // so read it as "where could this fold", not as a thermodynamic prediction.
+  const PAIR_WEIGHT = { GC: 3, CG: 3, AU: 2, UA: 2, AT: 2, TA: 2, GU: 1, UG: 1, GT: 1, TG: 1 };
+  function foldNucleic(seq, opt = {}) {
+    const s = ungap(seq).toUpperCase().replace(/T/g, 'U');
+    const n = s.length, limit = opt.maxLength || 700;
+    if (n < 6) throw new Error('Fold needs at least six bases.');
+    if (n > limit) throw new Error(`Folding is quadratic in memory and cubic in time, so it is capped at ${limit.toLocaleString()} bases (this one is ${n.toLocaleString()}). Select a shorter region first.`);
+    const minLoop = opt.minLoop ?? 3;
+    const M = new Int16Array(n * n);
+    const w = (a, b) => PAIR_WEIGHT[a + b] || 0;
+    for (let span = minLoop + 1; span < n; span++) {
+      for (let i = 0, j = span; j < n; i++, j++) {
+        let best = M[i * n + j - 1];
+        const p = w(s[i], s[j]);
+        if (p && j - i - 1 >= minLoop) { const v = M[(i + 1) * n + (j - 1)] + p; if (v > best) best = v; }
+        for (let k = i + 1; k < j; k++) { const v = M[i * n + k] + M[(k + 1) * n + j]; if (v > best) best = v; }
+        M[i * n + j] = best;
+      }
+    }
+    const pairs = new Int32Array(n).fill(-1);
+    const stack = [[0, n - 1]];
+    while (stack.length) {
+      const [i, j] = stack.pop();
+      if (i >= j) continue;
+      if (M[i * n + j] === M[i * n + j - 1]) { stack.push([i, j - 1]); continue; }
+      const p = w(s[i], s[j]);
+      if (p && j - i - 1 >= minLoop && M[i * n + j] === M[(i + 1) * n + (j - 1)] + p) { pairs[i] = j; pairs[j] = i; stack.push([i + 1, j - 1]); continue; }
+      let split = false;
+      for (let k = i + 1; k < j; k++) if (M[i * n + j] === M[i * n + k] + M[(k + 1) * n + j]) { stack.push([i, k], [k + 1, j]); split = true; break; }
+      if (!split) stack.push([i, j - 1]);
+    }
+    let dot = '', bonded = 0;
+    for (let i = 0; i < n; i++) { dot += pairs[i] < 0 ? '.' : pairs[i] > i ? '(' : ')'; if (pairs[i] > i) bonded++; }
+    // hairpin loops: a pair whose enclosed span contains no other pair
+    const hairpins = [];
+    for (let i = 0; i < n; i++) {
+      const j = pairs[i];
+      if (j <= i) continue;
+      let inner = false;
+      for (let k = i + 1; k < j; k++) if (pairs[k] >= 0) { inner = true; break; }
+      if (!inner) hairpins.push({ start: i, end: j, loop: j - i - 1 });
+    }
+    return { seq: s, dotBracket: dot, pairs, score: M[n - 1], pairCount: bonded, paired: (bonded * 2) / n, hairpins };
+  }
+
+  // ---------- protein secondary structure ----------
+  // Chou & Fasman: nucleate where a short window is rich in formers, extend while the
+  // running propensity holds, then settle helix-versus-strand overlaps by average propensity.
+  const CF = {
+    //        helix  strand  turn
+    A: [1.42, 0.83, 0.66], R: [0.98, 0.93, 0.95], N: [0.67, 0.89, 1.56], D: [1.01, 0.54, 1.46],
+    C: [0.70, 1.19, 1.19], Q: [1.11, 1.10, 0.98], E: [1.51, 0.37, 0.74], G: [0.57, 0.75, 1.56],
+    H: [1.00, 0.87, 0.95], I: [1.08, 1.60, 0.47], L: [1.21, 1.30, 0.59], K: [1.16, 0.74, 1.01],
+    M: [1.45, 1.05, 0.60], F: [1.13, 1.38, 0.60], P: [0.57, 0.55, 1.52], S: [0.77, 0.75, 1.43],
+    T: [0.83, 1.19, 0.96], W: [1.08, 1.37, 0.96], Y: [0.69, 1.47, 1.14], V: [1.06, 1.70, 0.50],
+  };
+  function chouFasman(seq) {
+    const s = ungap(seq).toUpperCase().replace(/\*/g, ''), n = s.length;
+    const prop = k => i => (CF[s[i]] || [1, 1, 1])[k];
+    const pa = prop(0), pb = prop(1), pt = prop(2);
+    const state = new Array(n).fill('C');
+    const mean = (f, from, to) => { let t = 0; for (let i = from; i < to; i++) t += f(i); return t / Math.max(1, to - from); };
+    const seed = (f, win, need, cut, mark) => {
+      for (let i = 0; i + win <= n; i++) {
+        let hits = 0;
+        for (let k = i; k < i + win; k++) if (f(k) > cut) hits++;
+        if (hits < need) continue;
+        let a = i, b = i + win;
+        while (a > 0 && mean(f, a - 1, a + 3) > 1) a--;
+        while (b < n && mean(f, b - 3, b + 1) > 1) b++;
+        if (mean(f, a, b) > 1.03) for (let k = a; k < b; k++) mark[k] = true;
+      }
+    };
+    const helix = new Array(n).fill(false), strand = new Array(n).fill(false);
+    seed(pa, 6, 4, 1.03, helix);
+    seed(pb, 5, 3, 1.05, strand);
+    for (let i = 0; i < n; i++) {
+      if (helix[i] && strand[i]) state[i] = pa(i) >= pb(i) ? 'H' : 'E';
+      else if (helix[i]) state[i] = 'H';
+      else if (strand[i]) state[i] = 'E';
+      else if (pt(i) > 1.1 && pt(i) > pa(i) && pt(i) > pb(i)) state[i] = 'T';
+    }
+    // drop runs too short to be real
+    let i = 0;
+    while (i < n) {
+      let j = i; while (j < n && state[j] === state[i]) j++;
+      const min = state[i] === 'H' ? 4 : state[i] === 'E' ? 3 : 1;
+      if (state[i] !== 'C' && j - i < min) for (let k = i; k < j; k++) state[k] = 'C';
+      i = j;
+    }
+    const counts = { H: 0, E: 0, T: 0, C: 0 };
+    for (const c of state) counts[c]++;
+    const segments = [];
+    i = 0;
+    while (i < n) { let j = i; while (j < n && state[j] === state[i]) j++; if (state[i] !== 'C') segments.push({ type: state[i], start: i, end: j }); i = j; }
+    return { states: state.join(''), counts, segments, length: n, profile: { helix: Array.from({ length: n }, (_, k) => pa(k)), strand: Array.from({ length: n }, (_, k) => pb(k)), turn: Array.from({ length: n }, (_, k) => pt(k)) } };
+  }
+
+  // ---------- common construct elements ----------
+  // Short, standard pieces of cloning vocabulary. Matching is exact on both strands for the
+  // short ones and tolerant for the longer ones, where a silent change is common.
+  const FEATURE_LIBRARY = [
+    ['T7 promoter', 'promoter', 'TAATACGACTCACTATAG'],
+    ['T3 promoter', 'promoter', 'AATTAACCCTCACTAAAG'],
+    ['SP6 promoter', 'promoter', 'ATTTAGGTGACACTATAG'],
+    ['lac operator', 'protein_bind', 'GGAATTGTGAGCGGATAACAATT'],
+    ['lac promoter −10', 'promoter', 'TTTACACTTTATGCTTCCGGCTCG'],
+    ['T7 terminator', 'terminator', 'CTAGCATAACCCCTTGGGGCCTCTAAACGGGTCTTGAGGGG'],
+    ['Shine-Dalgarno', 'RBS', 'AGGAGG'],
+    ['Kozak sequence', 'regulatory', 'GCCACCATGG'],
+    ['polyA signal', 'polyA_signal', 'AATAAA'],
+    ['His6 tag', 'CDS', 'CACCACCACCACCACCAC'],
+    ['His6 tag', 'CDS', 'CATCATCATCATCATCAT'],
+    ['FLAG tag', 'CDS', 'GACTACAAGGACGACGATGACAAG'],
+    ['HA tag', 'CDS', 'TACCCATACGATGTTCCAGATTACGCT'],
+    ['Myc tag', 'CDS', 'GAACAAAAACTCATCTCAGAAGAGGATCTG'],
+    ['Strep-tag II', 'CDS', 'TGGAGCCACCCGCAGTTCGAAAAA'],
+    ['TEV protease site', 'CDS', 'GAAAACCTGTATTTTCAGGGC'],
+    ['Thrombin site', 'CDS', 'CTGGTGCCGCGCGGCAGC'],
+    ['SV40 NLS', 'CDS', 'CCAAAAAAGAAGAGAAAGGTA'],
+    ['loxP site', 'protein_bind', 'ATAACTTCGTATAATGTATGCTATACGAAGTTAT'],
+    ['FRT site', 'protein_bind', 'GAAGTTCCTATTCTCTAGAAAGTATAGGAACTTC'],
+    ['M13 forward primer', 'primer_bind', 'GTAAAACGACGGCCAGT'],
+    ['M13 reverse primer', 'primer_bind', 'CAGGAAACAGCTATGAC'],
+    ['attB1 site', 'protein_bind', 'ACAAGTTTGTACAAAAAAGCAGGCT'],
+    ['attB2 site', 'protein_bind', 'ACCCAGCTTTCTTGTACAAAGTGGT'],
+  ].map(([name, type, seq]) => ({ name, type, seq }));
+  function detectFeatures(seq, circular, opt = {}) {
+    const s = ungap(seq).toUpperCase(), L = s.length, out = [];
+    const extended = circular ? s + s.slice(0, Math.min(L, 60)) : s;
+    for (const f of FEATURE_LIBRARY) {
+      const allowed = opt.strict ? 0 : f.seq.length >= 24 ? 2 : f.seq.length >= 18 ? 1 : 0;
+      for (const [pattern, strand] of [[f.seq, 1], [revcomp(f.seq), -1]]) {
+        if (strand < 0 && pattern === f.seq) continue;
+        for (let i = 0; i + pattern.length <= extended.length; i++) {
+          if (i >= L) break;
+          let mm = 0;
+          for (let k = 0; k < pattern.length && mm <= allowed; k++) if (extended[i + k] !== pattern[k]) mm++;
+          if (mm > allowed) continue;
+          out.push({ name: f.name, type: f.type, start: i, end: Math.min(L, i + pattern.length), strand, mismatches: mm });
+        }
+      }
+    }
+    // keep the best hit when the same element matches overlapping positions
+    out.sort((a, b) => a.start - b.start || a.mismatches - b.mismatches);
+    const kept = [];
+    for (const h of out) if (!kept.some(k => k.name === h.name && h.start < k.end && k.start < h.end)) kept.push(h);
+    return kept;
+  }
+
+  // ---------- alignment quality ----------
+  function sumOfPairs(rows, ncols, sc = {}) {
+    const match = sc.match ?? 1, mismatch = sc.mismatch ?? -1, gap = sc.gap ?? -2;
+    const padded = rows.map(r => (' '.repeat(r.start || 0) + r.seq).padEnd(ncols, ' '));
+    let total = 0;
+    for (let c = 0; c < ncols; c++) {
+      for (let a = 0; a < padded.length; a++) {
+        const x = padded[a][c]; if (x === ' ') continue;
+        for (let b = a + 1; b < padded.length; b++) {
+          const y = padded[b][c]; if (y === ' ') continue;
+          if (x === '-' && y === '-') continue;
+          total += x === '-' || y === '-' ? gap : x === y ? match : mismatch;
+        }
+      }
+    }
+    return total;
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, chouFasman, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;
