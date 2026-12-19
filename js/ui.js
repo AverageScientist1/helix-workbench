@@ -19,10 +19,24 @@ const App = (() => {
   const savePrefs = () => { ls.set('helix-view', { ...S.view, editing: false }); ls.set('helix-align', S.align); ls.set('helix-tabs', S.tabs); ls.set('helix-sort', S.sort); ls.set('helix-widths', S.widths); ls.set('helix-layout', S.layout); };
 
   // ================= feedback =================
-  function toast(msg, err) { const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg; $('#toasts').append(t); setTimeout(() => t.remove(), err ? 6000 : 3200); }
+  function dismiss(el, cls, fallback = 240) {
+    if (!el || el._going) return; el._going = true;
+    el.classList.add(cls);
+    let done = false;
+    const go = () => { if (done) return; done = true; el.remove(); };
+    el.addEventListener('animationend', go, { once: true });
+    setTimeout(go, fallback);
+  }
+  function toast(msg, err) {
+    const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+    $('#toasts').append(t);
+    setTimeout(() => dismiss(t, 'out'), err ? 6000 : 3200);
+  }
   function status(msg) { $('#statusText').textContent = msg; }
   async function busy(label, fn) {
-    const b = document.createElement('div'); b.className = 'busy'; b.innerHTML = `<div>${esc(label)}…</div>`; document.body.append(b);
+    const b = document.createElement('div'); b.className = 'busy';
+    b.innerHTML = `<div><span class="spinner" aria-hidden="true"></span><span>${esc(label)}…</span></div>`;
+    document.body.append(b);
     await new Promise(r => setTimeout(r, 30));
     try { return await fn(); } catch (e) { console.error(e); toast(e.message || String(e), true); return null; } finally { b.remove(); }
   }
@@ -46,7 +60,7 @@ const App = (() => {
     const bd = document.createElement('div'); bd.className = 'backdrop';
     bd.innerHTML = `<div class="dlg${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header><h2>${esc(title)}</h2><button class="x" type="button" aria-label="Close">×</button></header><form class="body" onsubmit="return false"></form><footer></footer></div>`;
     const form = $('.body', bd); if (typeof body === 'string') form.innerHTML = body; else if (body) form.append(body);
-    const close = () => { bd.remove(); document.removeEventListener('keydown', key, true); };
+    const close = () => { dismiss(bd, 'closing', 220); document.removeEventListener('keydown', key, true); };
     const api = { el: bd, form, close, vals: () => vals(form) };
     buttons.forEach(b => {
       const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : ''); btn.textContent = b.label;
@@ -99,8 +113,9 @@ const App = (() => {
     }
     $('#menuLayer').append(m);
     const r = m.getBoundingClientRect();
-    m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
-    m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+    const mx = Math.max(4, Math.min(x, innerWidth - r.width - 4)), my = Math.max(4, Math.min(y, innerHeight - r.height - 4));
+    m.style.left = mx + 'px'; m.style.top = my + 'px';
+    m.style.setProperty('--mo', `${mx < x ? 'right' : 'left'} ${my < y ? 'bottom' : 'top'}`);
     return m;
   }
   function contextMenu(ev, items) { ev.preventDefault(); closeMenus(); renderMenu(items, ev.clientX, ev.clientY); openMenu = 'ctx'; }
@@ -293,7 +308,7 @@ const App = (() => {
     const head = COLS.map(c => `<th data-k="${c.k}" style="width:${S.widths[c.k] || c.w}px" class="${S.sort.key === c.k ? 'sorted' : ''}" data-dir="${S.sort.dir > 0 ? '▲' : '▼'}" title="${esc(c.l)}">${esc(c.l)}<span class="rs" data-rs="${c.k}"></span></th>`).join('');
     let body = docs.map(d => `<tr data-id="${d.id}" class="${sel.has(d.id) ? 'sel' : ''}${d.unread ? ' unread' : ''}" draggable="true" aria-selected="${sel.has(d.id)}">${COLS.map(c => `<td class="c-${c.k}${c.num ? ' num' : ''}">${c.r(d)}</td>`).join('')}</tr>`).join('');
     const emptyMsg = !Store.docsIn(S.folderId).length ? (S.folderId === 'trash' ? 'Deleted Items is empty.' : `<b>${esc(f?.name)}</b> has no documents yet.<br>Import FASTA, GenBank or FASTQ files (<span class="kbd">Ctrl O</span>), paste a sequence (<span class="kbd">Ctrl V</span>), drag files here, or create a <a href="#" data-act="newSequence">new sequence</a>.`) : 'No documents match the filter.';
-    el.innerHTML = `<div class="dt-bar"><span class="path">${esc(Store.folderPath(S.folderId))}</span><span class="grow"></span><span>${S.sel.length} of ${fmt(docs.length)} selected</span></div><div class="dt-scroll">${docs.length ? `<table class="dt"><colgroup>${COLS.map(c => `<col style="width:${S.widths[c.k] || c.w}px">`).join('')}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="dt-empty">${emptyMsg}</div>`}</div>`;
+    el.innerHTML = `<div class="dt-bar"><span class="path">${esc(Store.folderPath(S.folderId))}</span><span class="grow"></span><span class="count">${S.sel.length} of ${fmt(docs.length)} selected</span></div><div class="dt-scroll">${docs.length ? `<table class="dt"><colgroup>${COLS.map(c => `<col style="width:${S.widths[c.k] || c.w}px">`).join('')}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="dt-empty">${emptyMsg}</div>`}</div>`;
     const selRow = $('tr.sel', el); if (selRow && renderTable.scrollToSel) { selRow.scrollIntoView({ block: 'nearest' }); renderTable.scrollToSel = false; }
   }
   function bindTable() {
@@ -639,7 +654,8 @@ const App = (() => {
       e.preventDefault(); const kind = sp.dataset.split; const x0 = e.clientX, y0 = e.clientY;
       const w0 = $('#sources').offsetWidth, h0 = $('#docPane').offsetHeight;
       const mv = ev => { if (kind === 'sources') { S.layout.sources = Math.max(150, Math.min(480, w0 + ev.clientX - x0)); } else { S.layout.docs = Math.max(70, Math.min(innerHeight - 220, h0 + ev.clientY - y0)); } apply(); };
-      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); savePrefs(); };
+      const up = () => { sp.classList.remove('dragging'); document.body.style.cursor = ''; window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); savePrefs(); };
+      sp.classList.add('dragging'); document.body.style.cursor = kind === 'sources' ? 'col-resize' : 'row-resize';
       window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
     }));
   }

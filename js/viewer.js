@@ -33,6 +33,7 @@ const Views = (() => {
     return { items: out, n: lanes.length };
   }
   const fmt = n => n.toLocaleString('en-US');
+  const reduceMotion = () => { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
   const ELL = '\u2026';
   function fitText(ctx, text, max) {
     text = String(text ?? ''); if (ctx.measureText(text).width <= max) return text;
@@ -53,7 +54,7 @@ const Views = (() => {
       this.sc.addEventListener('scroll', () => this.queue());
       this.bindMouse();
     }
-    destroy() { this.ro.disconnect(); }
+    destroy() { cancelAnimationFrame(this.zoomRaf); cancelAnimationFrame(this._raf); this.ro.disconnect(); }
     get o() { return this.hooks.prefs(); }
     setDoc(doc, keep) {
       const prevDoc = this.doc; this.doc = doc;
@@ -87,17 +88,31 @@ const Views = (() => {
     get wrap() { return this.o.wrap && this.m.kind === 'single'; }
     get labelW() { return this.wrap ? 64 : (this.m.kind === 'single' ? 120 : 230); }
     zoomBounds() { const w = Math.max(50, this.sc.clientWidth - this.labelW - 24); return { min: Math.min(10, w / Math.max(1, this.m.ncols)), max: 18 }; }
-    setZoom(px, anchorX) {
-      const { min, max } = this.zoomBounds(); px = Math.max(min, Math.min(max, px));
+    // Zooming keeps the column under `anchorX` pinned. Button zooms glide so the eye can
+    // follow the scale change; wheel zoom stays instant because the wheel already paces it.
+    setZoom(px, anchorX, glide) {
+      const { min, max } = this.zoomBounds();
+      const to = Math.max(min, Math.min(max, px)), from = this.px;
       const ax = anchorX ?? (this.sc.clientWidth - this.labelW) / 2;
-      const col = (this.sc.scrollLeft + ax) / this.px;
-      this.px = px; this.layoutSize();
-      if (!this.wrap) this.sc.scrollLeft = col * px - ax;
-      this.queue(); this.hooks.onZoom?.(this.zoomPct());
+      const col = (this.sc.scrollLeft + ax) / from;
+      cancelAnimationFrame(this.zoomRaf);
+      const apply = v => {
+        this.px = v; this.layoutSize();
+        if (!this.wrap) this.sc.scrollLeft = Math.max(0, col * v - ax);
+        this.draw(); this.hooks.onZoom?.(this.zoomPct());
+      };
+      if (!glide || reduceMotion() || Math.abs(to - from) < 0.01) return apply(to);
+      const t0 = performance.now(), ms = 190;
+      const tick = now => {
+        const k = Math.min(1, (now - t0) / ms);
+        apply(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+        if (k < 1) this.zoomRaf = requestAnimationFrame(tick);
+      };
+      this.zoomRaf = requestAnimationFrame(tick);
     }
     zoomPct() { return Math.round(this.px / 10 * 100); }
-    zoomIn() { this.setZoom(this.px * 1.6); } zoomOut() { this.setZoom(this.px / 1.6); }
-    zoomFit() { this.setZoom(this.zoomBounds().min); } zoomBases() { this.setZoom(11); }
+    zoomIn() { this.setZoom(this.px * 1.6, null, true); } zoomOut() { this.setZoom(this.px / 1.6, null, true); }
+    zoomFit() { this.setZoom(this.zoomBounds().min, null, true); } zoomBases() { this.setZoom(11, null, true); }
     tracks() {
       const o = this.o, m = this.m, rh = this.rowH, fixed = [], body = [];
       if (m.kind === 'single') {
