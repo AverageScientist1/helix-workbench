@@ -453,6 +453,17 @@ table.grid { border-collapse: collapse; width: max-content; min-width: 100%; fon
 .ribbon-svg .strand { fill: var(--cov); stroke: none; }
 .ribbon-svg .turn { fill: none; stroke: var(--good); stroke-width: 2.5; }
 .ribbon-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
+.linmap-svg .backbone { fill: var(--line-strong); }
+.linmap-svg .tick { stroke: var(--faint); stroke-width: 1; }
+.linmap-svg .rule { stroke: var(--faint); stroke-width: 1; }
+.linmap-svg .tlbl { fill: var(--muted); font: 10px var(--font-ui); }
+.linmap-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
+.linmap-svg .feat { stroke: rgba(0, 0, 0, 0.22); stroke-width: 1; transition: filter var(--dur-1) var(--ease); }
+.linmap-svg .feat:hover { filter: brightness(1.12); }
+.linmap-svg .flbl { fill: var(--ann-text); font: 10px var(--font-ui); pointer-events: none; }
+.sim-svg .grid { stroke: var(--line); }
+.sim-svg .ln { fill: none; stroke-width: 1.7; }
+.sim-svg .ax { fill: var(--muted); font: 10px var(--font-ui); }
 .dotbracket { font: 12px/1.6 var(--font-mono); word-break: break-all; padding: 10px 13px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2); }
 
 /* ============ status bar ============ */

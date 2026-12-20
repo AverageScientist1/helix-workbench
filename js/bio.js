@@ -1373,6 +1373,131 @@ const Bio = (() => {
     return total;
   }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, chouFasman, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- codon-aware alignment ----------
+  // Coding sequences align badly as plain nucleotides: a one-base gap shifts the frame and
+  // the alignment stops meaning anything. Translating first, aligning the proteins, then
+  // putting the codons back keeps every gap a multiple of three and in frame.
+  function bestCodingFrame(seq, codeId) {
+    const s = ungap(seq).toUpperCase().replace(/U/g, 'T'), map = codeMap(codeId);
+    let best = 0, bestScore = -Infinity;
+    for (let f = 0; f < 3; f++) {
+      let stops = 0, codons = 0;
+      for (let i = f; i + 3 <= s.length; i += 3) { const a = map[s.substr(i, 3)]; if (!a) continue; codons++; if (a === '*') stops++; }
+      const tail = ((s.length - f) % 3 === 0) ? 0.5 : 0;
+      const score = codons - stops * 12 + tail;
+      if (score > bestScore) { bestScore = score; best = f; }
+    }
+    return best;
+  }
+  function codonAlign(seqs, opt = {}) {
+    const codeId = opt.geneticCode || 1;
+    const prepared = seqs.map(s => {
+      const nt = ungap(s.seq).toUpperCase().replace(/U/g, 'T');
+      const frame = opt.detectFrame === false ? 0 : bestCodingFrame(nt, codeId);
+      const body = nt.slice(frame, frame + Math.floor((nt.length - frame) / 3) * 3);
+      return { name: s.name, nt: body, frame, trailing: nt.slice(frame + body.length), leading: nt.slice(0, frame), aa: translate(body, 0, false, codeId) };
+    });
+    const tooShort = prepared.find(p => p.aa.length < 2);
+    if (tooShort) throw new Error(`“${tooShort.name}” is too short to align as codons.`);
+    const protAln = multipleAlign(prepared.map(p => ({ name: p.name, seq: p.aa })), { protein: true, thorough: opt.thorough, scoring: { match: 5, mismatch: -3, gapOpen: -10, gapExtend: -1 } });
+    const rows = protAln.rows.map((r, i) => {
+      const p = prepared[i];
+      let out = '', k = 0;
+      for (const ch of r.seq) { if (ch === '-') out += '---'; else { out += p.nt.substr(k * 3, 3); k++; } }
+      return { name: r.name, start: 0, seq: out, strand: 1, frame: p.frame };
+    });
+    return { rows, ncols: protAln.ncols * 3, protein: protAln, frames: prepared.map(p => p.frame), trimmed: prepared.filter(p => p.leading || p.trailing).length };
+  }
+
+  // ---------- selection pressure, Nei & Gojobori ----------
+  // Counts how many of each codon's positions could change silently, then how many of the
+  // observed differences did, averaging over every mutational path for codons that differ
+  // at more than one position.
+  function siteCounts(codon, map) {
+    let syn = 0;
+    const aa = map[codon];
+    if (!aa) return null;
+    for (let p = 0; p < 3; p++) {
+      for (const b of 'TCAG') {
+        if (b === codon[p]) continue;
+        const alt = codon.slice(0, p) + b + codon.slice(p + 1);
+        if (map[alt] === aa) syn += 1 / 3;
+      }
+    }
+    return { syn, nonsyn: 3 - syn };
+  }
+  function pathDifferences(a, b, map) {
+    const diffs = [];
+    for (let p = 0; p < 3; p++) if (a[p] !== b[p]) diffs.push(p);
+    if (!diffs.length) return { syn: 0, nonsyn: 0 };
+    const perms = [];
+    const permute = (rest, acc) => { if (!rest.length) { perms.push(acc); return; } rest.forEach((x, i) => permute(rest.filter((_, k) => k !== i), [...acc, x])); };
+    permute(diffs, []);
+    let syn = 0, nonsyn = 0, used = 0;
+    for (const order of perms) {
+      let cur = a, s = 0, ns = 0, valid = true;
+      for (const p of order) {
+        const next = cur.slice(0, p) + b[p] + cur.slice(p + 1);
+        const from = map[cur], to = map[next];
+        if (!from || !to) { valid = false; break; }
+        if (from === '*' || to === '*') { valid = false; break; }
+        if (from === to) s++; else ns++;
+        cur = next;
+      }
+      if (valid) { syn += s; nonsyn += ns; used++; }
+    }
+    if (!used) return { syn: 0, nonsyn: diffs.length };
+    return { syn: syn / used, nonsyn: nonsyn / used };
+  }
+  function kaKs(alignedA, alignedB, codeId) {
+    const map = codeMap(codeId || 1);
+    const a = alignedA.toUpperCase().replace(/U/g, 'T'), b = alignedB.toUpperCase().replace(/U/g, 'T');
+    let S = 0, N = 0, Sd = 0, Nd = 0, codons = 0;
+    for (let i = 0; i + 3 <= Math.min(a.length, b.length); i += 3) {
+      const ca = a.substr(i, 3), cb = b.substr(i, 3);
+      if (/[^ACGT]/.test(ca) || /[^ACGT]/.test(cb)) continue;
+      const sa = siteCounts(ca, map), sb = siteCounts(cb, map);
+      if (!sa || !sb || map[ca] === '*' || map[cb] === '*') continue;
+      S += (sa.syn + sb.syn) / 2; N += (sa.nonsyn + sb.nonsyn) / 2; codons++;
+      const d = pathDifferences(ca, cb, map);
+      Sd += d.syn; Nd += d.nonsyn;
+    }
+    const jc = p => (p <= 0 ? 0 : p >= 0.749 ? null : -0.75 * Math.log(1 - (4 / 3) * p));
+    const pS = S ? Sd / S : 0, pN = N ? Nd / N : 0;
+    const dS = jc(pS), dN = jc(pN);
+    return {
+      codons, S, N, Sd, Nd, pS, pN, dS, dN,
+      omega: dS && dS > 1e-9 && dN != null ? dN / dS : null,
+      verdict: dS && dN != null ? (dN / dS > 1.2 ? 'positive selection' : dN / dS < 0.5 ? 'purifying selection' : 'near neutral') : 'not estimable',
+    };
+  }
+
+  // ---------- sliding-window identity ----------
+  function slidingIdentity(rows, ncols, opt = {}) {
+    const win = Math.max(10, opt.window || Math.max(50, Math.round(ncols / 40)));
+    const step = Math.max(1, opt.step || Math.round(win / 4));
+    const refIndex = opt.refIndex ?? 0;
+    const padded = rows.map(r => (' '.repeat(r.start || 0) + r.seq).padEnd(ncols, ' ').toUpperCase());
+    const ref = padded[refIndex];
+    const positions = [], series = rows.map((r, i) => ({ name: r.name, values: [], self: i === refIndex }));
+    for (let start = 0; start + win <= ncols || start === 0; start += step) {
+      const end = Math.min(ncols, start + win);
+      positions.push(Math.round((start + end) / 2));
+      for (let i = 0; i < padded.length; i++) {
+        if (i === refIndex) { series[i].values.push(1); continue; }
+        let same = 0, compared = 0;
+        for (let c = start; c < end; c++) {
+          const x = ref[c], y = padded[i][c];
+          if (x === ' ' || y === ' ' || (x === '-' && y === '-')) continue;
+          compared++; if (x === y) same++;
+        }
+        series[i].values.push(compared ? same / compared : null);
+      }
+      if (end >= ncols) break;
+    }
+    return { positions, series, window: win, step, refIndex };
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, chouFasman, codonAlign, bestCodingFrame, kaKs, slidingIdentity, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;

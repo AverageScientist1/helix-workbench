@@ -130,7 +130,7 @@ const App = (() => {
       { cmd: 'find' }, { cmd: 'findPrev' }, { cmd: 'findNext' }, '-', { cmd: 'findDuplicates' }, { cmd: 'batchRename' }, { cmd: 'nextAnnotation' }, { cmd: 'gotoBase' }],
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
-    Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
+    Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
       { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
     Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, { cmd: 'setCode' }, '-', { cmd: 'setReadDir' }, { cmd: 'trimQuality' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
@@ -165,7 +165,7 @@ const App = (() => {
   }
   const DROPS = {
     '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
-    '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'pairwise' }],
+    '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }],
     '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
     '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }],
   };
@@ -365,10 +365,10 @@ const App = (() => {
     if (d.type === 'sequence') {
       const trace = d.trace ? ['Chromatogram'] : [];
       if (d.molType === 'Protein') return [...trace, 'Sequence View', 'Annotations', 'Properties', 'Structure', 'Composition', 'Text View', 'Info'];
-      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Annotations', 'Restriction Sites', 'Fold', 'Composition', 'Text View', 'Info'];
+      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Linear Map', 'Annotations', 'Restriction Sites', 'Fold', 'Composition', 'Text View', 'Info'];
     }
     if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
-    if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Lengths Graph', 'Distances', 'Text View', 'Info'];
+    if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Similarity', ...(d.molType === 'Protein' ? [] : ['Selection']), 'Lengths Graph', 'Distances', 'Text View', 'Info'];
     if (d.type === 'list') return ['Sequence View', 'Lengths Graph', 'Text View', 'Info'];
     if (d.type === 'tree') return ['Tree View', 'Text View', 'Info'];
     if (d.type === 'gel') return ['Virtual Gel', 'Info'];
@@ -580,6 +580,74 @@ const App = (() => {
 
   // ================= other views =================
   const VIEWS = {
+    'Linear Map': (d, pane) => {
+      const circ = d.topology === 'circular';
+      const all = Bio.findSites(d.seq, circ);
+      const byEnzyme = {};
+      all.forEach(x => { (byEnzyme[x.enzyme] = byEnzyme[x.enzyme] || []).push(x); });
+      const names = Object.keys(byEnzyme).sort();
+      let mode = 'unique';
+      const chosen = () => {
+        if (mode === 'none') return [];
+        if (mode === 'all') return all;
+        const max = mode === 'unique' ? 1 : 3;
+        return all.filter(x => byEnzyme[x.enzyme].length <= max);
+      };
+      const draw = () => {
+        const sites = chosen();
+        $('#lmOut', pane).innerHTML = Views.linearMapSVG(d, sites, { width: Math.max(560, Math.min(1500, pane.clientWidth - 40)) });
+        $('#lmNote', pane).textContent = `${sites.length} cut site${sites.length === 1 ? '' : 's'} shown · ${(d.annotations || []).length} features`;
+      };
+      pane.innerHTML = `<div class="grid-tools">
+          <label class="fld check"><span>Cut sites</span><select id="lmMode">
+            <option value="unique" selected>Unique cutters</option><option value="rare">Cutting three times or fewer</option><option value="all">All sites</option><option value="none">None</option>
+          </select></label>
+          <span class="note" id="lmNote"></span><span style="flex:1"></span>
+          ${circ ? '<span class="note">Shown cut open at position 1; the Map tab draws it as a circle.</span>' : ''}
+        </div><div style="overflow-x:auto" id="lmOut"></div>`;
+      $('#lmMode', pane).onchange = e => { mode = e.target.value; draw(); };
+      draw();
+    },
+    'Similarity': (d, pane) => {
+      const rows = d.subtype === 'contig' ? d.rows : d.rows;
+      let refIndex = Math.max(0, rows.findIndex(r => r.ref));
+      let window = Math.max(30, Math.min(400, Math.round(d.ncols / 25)));
+      const draw = () => {
+        const data = Bio.slidingIdentity(rows, d.ncols, { window, step: Math.max(1, Math.round(window / 5)), refIndex });
+        $('#siOut', pane).innerHTML = Views.similaritySVG(data, { width: Math.max(560, Math.min(1400, pane.clientWidth - 40)) });
+        const flat = data.series.filter(s => !s.self).flatMap(s => s.values.filter(v => v != null));
+        const lo = flat.length ? Math.min(...flat) : 1;
+        $('#siNote', pane).textContent = `${data.positions.length} windows · lowest identity ${Math.round(lo * 100)}%`;
+      };
+      pane.innerHTML = `<div class="grid-tools">
+          <label class="fld check"><span>Reference</span><select id="siRef">${rows.map((r, i) => `<option value="${i}" ${i === refIndex ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
+          <label class="fld check"><span>Window</span><input type="number" id="siWin" value="${window}" min="20" max="2000" step="10" style="width:90px"></label>
+          <button class="btn" type="button" id="siGo">Redraw</button>
+          <span class="note" id="siNote"></span><span style="flex:1"></span>
+          <span class="note">A dip in one sequence only, with the others flat, is where to look for a recombinant stretch.</span>
+        </div><div style="overflow-x:auto" id="siOut"></div>`;
+      $('#siRef', pane).onchange = e => { refIndex = +e.target.value; draw(); };
+      $('#siGo', pane).onclick = () => { window = Math.max(20, +$('#siWin', pane).value || window); draw(); };
+      draw();
+    },
+    'Selection': (d, pane) => {
+      const rows = (d.subtype === 'contig' ? d.rows.filter(r => !r.ref) : d.rows).slice(0, 12);
+      const code = d.geneticCode || 1;
+      const pad = rows.map(r => ('-'.repeat(r.start || 0) + r.seq).padEnd(d.ncols, '-'));
+      const cell = [];
+      for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) cell.push({ i, j, k: Bio.kaKs(pad[i], pad[j], code) });
+      const colour = w => (w == null ? 'var(--muted)' : w > 1.2 ? 'var(--bad)' : w < 0.5 ? 'var(--good)' : 'var(--warn)');
+      const mean = cell.filter(c => c.k.omega != null);
+      pane.innerHTML = `<p class="note">Nei &amp; Gojobori counts, with a Jukes-Cantor correction and the ${esc(Bio.codeName(code))} table. ω below 1 means a protein being held in place, above 1 means change being favoured. The alignment must be in frame from its first column — use <b>Align/Assemble → Codon Align</b> if it is not.</p>
+        <div class="stat-row">
+          <div class="stat"><div class="k">Pairs compared</div><div class="v">${fmt(cell.length)}</div><div class="s">${fmt(cell[0] ? cell[0].k.codons : 0)} usable codons</div></div>
+          <div class="stat"><div class="k">Mean ω</div><div class="v" style="color:${colour(mean.length ? mean.reduce((s, c) => s + c.k.omega, 0) / mean.length : null)}">${mean.length ? (mean.reduce((s, c) => s + c.k.omega, 0) / mean.length).toFixed(3) : '–'}</div><div class="s">${mean.length ? mean.filter(c => c.k.omega > 1).length + ' pair(s) above 1' : 'not estimable'}</div></div>
+        </div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Pair</th><th>dN</th><th>dS</th><th>ω = dN/dS</th><th>Synonymous sites</th><th>Nonsynonymous sites</th><th>Reading</th></tr></thead><tbody>
+        ${cell.map(c => `<tr><td>${esc(rows[c.i].name)} vs ${esc(rows[c.j].name)}</td><td class="num">${c.k.dN != null ? c.k.dN.toFixed(4) : '–'}</td><td class="num">${c.k.dS != null ? c.k.dS.toFixed(4) : '–'}</td><td class="num" style="color:${colour(c.k.omega)}">${c.k.omega != null ? c.k.omega.toFixed(3) : '–'}</td><td class="num">${c.k.S.toFixed(1)}</td><td class="num">${c.k.N.toFixed(1)}</td><td>${esc(c.k.verdict)}</td></tr>`).join('') || '<tr><td colspan="7" class="note">Needs at least two sequences.</td></tr>'}
+        </tbody></table></div>
+        ${d.rows.length > 12 ? '<p class="note">Showing the first twelve sequences.</p>' : ''}`;
+    },
     'Fold': (d, pane) => {
       const seq = Bio.ungap(d.seq), L = seq.length;
       const sel = App.viewer?.selectionInfo?.();

@@ -696,6 +696,30 @@
     });
   }, { enabled: () => dnaDocs().length > 0 });
 
+  cmd('codonAlign', 'Codon Align…', () => {
+    const recs = seqRecords().filter(r => r.molType !== 'Protein');
+    const frames = recs.map(r => Bio.bestCodingFrame(r.seq, (Store.doc(r.docId) || {}).geneticCode || 1));
+    dialog({
+      title: 'Codon Align',
+      body: `<p>Translates each of the ${recs.length} sequences, aligns the proteins, then puts the codons back. Every gap lands on a codon boundary, so the alignment stays in frame where a nucleotide alignment would slip.</p>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Sequence</th><th>Length</th><th>Best frame</th><th>Internal stops</th></tr></thead><tbody>${
+          recs.map((r, i) => { const aa = Bio.translate(r.seq.slice(frames[i]), 0, false, 1); const stops = (aa.slice(0, -1).match(/\*/g) || []).length;
+            return `<tr><td>${esc(r.name)}</td><td class="num">${fmt(r.seq.length)}</td><td class="num">${frames[i] + 1}</td><td class="num" style="color:${stops ? 'var(--warn)' : 'inherit'}">${stops || '—'}</td></tr>`; }).join('')
+        }</tbody></table></div>`
+        + F.row(F.select('frame', 'Reading frame', [['auto', 'Detect per sequence'], ['0', 'Frame 1 for all']], 'auto'), F.select('code', 'Genetic code', Bio.codeList(), (Store.doc(recs[0].docId) || {}).geneticCode || 1))
+        + F.check('thorough', 'Try every sequence as the pivot', recs.length <= 8)
+        + F.text('name', 'Name', `${recs.length} sequences codon alignment`),
+      buttons: [{ label: 'Cancel' }, { label: 'Align', primary: true, action: api => busy('Aligning codons', () => {
+        const o = api.vals();
+        const res = Bio.codonAlign(recs.map(r => ({ name: r.name, seq: r.seq })), { geneticCode: +o.code, detectFrame: o.frame === 'auto', thorough: o.thorough });
+        Store.checkpoint('Codon align');
+        addDocs([{ type: 'alignment', subtype: 'msa', name: o.name, rows: res.rows, ncols: res.ncols, molType: 'DNA', geneticCode: +o.code,
+          description: `${recs.length} sequences aligned as codons with the ${Bio.codeName(+o.code)} table` }]);
+        toast(`${fmt(res.ncols)} columns, ${fmt(res.ncols / 3)} codons${res.trimmed ? ` · ${res.trimmed} sequence(s) trimmed to a whole number of codons` : ''}`);
+      }) }],
+    });
+  }, { enabled: () => seqRecords().filter(r => r.molType !== 'Protein').length >= 2 });
+
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[
     ['Ctrl O', 'Import files'], ['Ctrl V', 'Paste sequences / FASTA / GenBank from the clipboard'], ['Ctrl Alt N', 'New sequence'], ['Ctrl Shift N', 'New folder'], ['Ctrl S', 'Save'], ['Ctrl Z / Ctrl Y', 'Undo / redo'],

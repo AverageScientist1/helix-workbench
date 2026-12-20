@@ -940,5 +940,79 @@ const Views = (() => {
     return s + '</svg>';
   }
 
-  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, arcSVG, ribbonSVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
+  // ================= linear sequence map =================
+  // The circular map's counterpart: cut sites stacked above the backbone, features packed
+  // into lanes below it. Labels are pushed apart along the row rather than dropped.
+  function linearMapSVG(doc, sites, opt = {}) {
+    const L = Math.max(1, ungapLen(doc.seq));
+    const W = Math.max(560, Math.min(opt.width || 1000, 1600)), padL = 26, padR = 26;
+    const inner = W - padL - padR, X = p => padL + (p / L) * inner;
+    const anns = (doc.annotations || []).slice().sort((a, b) => a.start - b.start);
+    const lanes = packLanes(anns, a => ({ c0: a.start, c1: a.end }));
+    const tickRows = [];
+    const placed = [];
+    for (const site of sites) {
+      const x = X(site.cut), label = `${site.enzyme} (${fmt(site.cut)})`, w = label.length * 5.6;
+      let row = 0;
+      while (placed.some(pl => pl.row === row && Math.abs(pl.x - x) < (pl.w + w) / 2 + 6)) row++;
+      placed.push({ row, x, w, label, site });
+      if (row + 1 > tickRows.length) tickRows.length = row + 1;
+    }
+    const tickH = Math.max(1, placed.reduce((m, p) => Math.max(m, p.row + 1), 0));
+    const top = 14 + tickH * 15, barY = top + 10, laneTop = barY + 24;
+    const H = laneTop + Math.max(1, lanes.n) * 17 + 30;
+    let s = `<svg class="linmap-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Linear map of ${esc(doc.name)}">`;
+    for (const p of placed) {
+      const y = 14 + p.row * 15;
+      s += `<line class="tick" x1="${p.x.toFixed(1)}" x2="${p.x.toFixed(1)}" y1="${y + 3}" y2="${barY}"/>`;
+      s += `<text class="tlbl" x="${p.x.toFixed(1)}" y="${y}" text-anchor="middle">${esc(p.label)}<title>${esc(p.site.enzyme)} cuts at ${fmt(p.site.cut)}</title></text>`;
+    }
+    s += `<rect class="backbone" x="${padL}" y="${barY}" width="${inner.toFixed(1)}" height="7" rx="2"/>`;
+    const step = niceStep(80, inner / L);
+    for (let p = 0; p <= L; p += step) {
+      const x = X(Math.min(p, L));
+      s += `<line class="rule" x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${barY + 7}" y2="${barY + 12}"/><text class="ax" x="${x.toFixed(1)}" y="${barY + 22}" text-anchor="middle">${fmt(p)}</text>`;
+    }
+    for (const it of lanes.items) {
+      const a = it.a, x0 = X(a.start), x1 = Math.max(x0 + 2, X(a.end)), y = laneTop + it.lane * 17, w = x1 - x0, h = 12;
+      const head = Math.min(7, w * 0.4);
+      let d;
+      if (a.strand > 0) d = `M${x0.toFixed(1)},${y} L${(x1 - head).toFixed(1)},${y} L${x1.toFixed(1)},${y + h / 2} L${(x1 - head).toFixed(1)},${y + h} L${x0.toFixed(1)},${y + h} Z`;
+      else if (a.strand < 0) d = `M${x1.toFixed(1)},${y} L${(x0 + head).toFixed(1)},${y} L${x0.toFixed(1)},${y + h / 2} L${(x0 + head).toFixed(1)},${y + h} L${x1.toFixed(1)},${y + h} Z`;
+      else d = `M${x0.toFixed(1)},${y} L${x1.toFixed(1)},${y} L${x1.toFixed(1)},${y + h} L${x0.toFixed(1)},${y + h} Z`;
+      s += `<path class="feat" d="${d}" fill="${annColor(a)}"><title>${esc(a.name)} · ${esc(a.type)} · ${fmt(a.start + 1)}–${fmt(a.end)}</title></path>`;
+      if (w > 30) s += `<text class="flbl" x="${(x0 + w / 2).toFixed(1)}" y="${y + h / 2 + 3.5}" text-anchor="middle">${esc(clipLabel(a.name, w - 8))}</text>`;
+    }
+    return s + '</svg>';
+  }
+  const ungapLen = s => ungapCount(s);
+  function ungapCount(s) { let n = 0; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c !== '-' && c !== ' ') n++; } return n; }
+  function clipLabel(text, px) { const max = Math.max(0, Math.floor(px / 5.6)); text = String(text); return text.length <= max ? text : text.slice(0, Math.max(0, max - 1)) + '\u2026'; }
+
+  // ================= sliding similarity =================
+  function similaritySVG(data, opt = {}) {
+    const W = Math.max(520, Math.min(opt.width || 1000, 1500)), H = opt.height || 260;
+    const l = 48, r = 150, t = 16, b = 36, pw = W - l - r, ph = H - t - b;
+    const maxX = Math.max(1, ...data.positions);
+    const X = p => l + (p / maxX) * pw, Y = v => t + ph - v * ph;
+    const palette = [C.accent, C.cov, C['nt-g'], C['nt-a'], C['nt-t'], C['ann-site'], C.rev, C.good];
+    let s = `<svg class="sim-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Sliding-window identity">`;
+    for (let v = 0; v <= 1.0001; v += 0.25) s += `<line class="grid" x1="${l}" x2="${l + pw}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="ax" x="${l - 6}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end">${Math.round(v * 100)}%</text>`;
+    let k = 0;
+    data.series.forEach((ser, i) => {
+      if (ser.self) return;
+      const colour = palette[k % palette.length]; k++;
+      const pts = [];
+      ser.values.forEach((v, j) => { if (v != null) pts.push(`${X(data.positions[j]).toFixed(1)},${Y(v).toFixed(1)}`); });
+      if (pts.length) s += `<polyline class="ln" points="${pts.join(' ')}" stroke="${colour}"/>`;
+      const ly = t + 12 + k * 15;
+      if (ly < H - 6) s += `<line x1="${l + pw + 10}" x2="${l + pw + 26}" y1="${ly}" y2="${ly}" stroke="${colour}" stroke-width="2.5"/><text class="ax" x="${l + pw + 31}" y="${ly + 3.5}">${esc(clipLabel(ser.name, r - 44))}</text>`;
+    });
+    const step = niceRound(maxX / 7);
+    for (let p = 0; p <= maxX; p += step) s += `<text class="ax" x="${X(p).toFixed(1)}" y="${H - 12}" text-anchor="middle">${fmt(p)}</text>`;
+    s += `<text class="ax" x="${l}" y="${t - 4}">identity vs ${esc(clipLabel(data.series[data.refIndex].name, 220))}, ${fmt(data.window)} bp window</text>`;
+    return s + '</svg>';
+  }
+
+  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, arcSVG, ribbonSVG, linearMapSVG, similaritySVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
 })();
