@@ -125,13 +125,13 @@ const App = (() => {
   const MENUS = () => ({
     File: [{ label: 'New', sub: [{ cmd: 'newFolder' }, { cmd: 'newSequence' }, { cmd: 'groupList', label: 'Sequence List from Selection' }] }, { cmd: 'renameFolder' }, { cmd: 'folderColor' }, { cmd: 'moveFolder' }, '-',
       { cmd: 'deleteDocs' }, { cmd: 'eraseDocs' }, { cmd: 'restoreDocs' }, { cmd: 'emptyTrash' }, '-', { cmd: 'save' }, { cmd: 'saveAs' }, '-', { cmd: 'backup' }, { cmd: 'restoreBackup' }, '-',
-      { label: 'Import', sub: [{ cmd: 'importFile' }, { cmd: 'importPaste' }, { cmd: 'importFeatures' }, '-', { cmd: 'resetDemo' }] }, { label: 'Export', sub: [{ cmd: 'exportFasta' }, { cmd: 'exportGenBank' }, { cmd: 'exportAlignment' }, { cmd: 'exportNewick' }, { cmd: 'exportFeatures' }, { cmd: 'exportCsv' }] }, '-', { cmd: 'saveImage' }],
+      { label: 'Import', sub: [{ cmd: 'importFile' }, { cmd: 'importPaste' }, { cmd: 'importFeatures' }, '-', { cmd: 'resetDemo' }] }, { label: 'Export', sub: [{ cmd: 'exportFasta' }, { cmd: 'exportGenBank' }, { cmd: 'exportAlignment' }, { cmd: 'exportNewick' }, { cmd: 'exportFeatures' }, { cmd: 'exportCsv' }, '-', { cmd: 'report' }] }, '-', { cmd: 'saveImage' }],
     Edit: [{ cmd: 'undo' }, { cmd: 'redo' }, '-', { cmd: 'cut' }, { cmd: 'copy' }, { cmd: 'paste' }, { cmd: 'pasteRC' }, { cmd: 'deleteSel' }, { cmd: 'selectAll' }, '-', { cmd: 'markRead' }, { cmd: 'markUnread' }, { cmd: 'docColor' }, '-',
       { cmd: 'find' }, { cmd: 'findPrev' }, { cmd: 'findNext' }, '-', { cmd: 'findDuplicates' }, { cmd: 'batchRename' }, { cmd: 'nextAnnotation' }, { cmd: 'gotoBase' }],
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
     Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
-      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'tidyAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
+      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }] }, '-', { cmd: 'simSearch' }, { cmd: 'profileSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'tidyAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
     Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, { cmd: 'setCode' }, '-', { cmd: 'setReadDir' }, { cmd: 'trimQuality' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
     'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, { cmd: 'detectFeatures' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
@@ -167,7 +167,7 @@ const App = (() => {
     '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
     '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }],
     '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
-    '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }],
+    '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }],
   };
   function refreshToolbar() { $$('#toolbar [data-cmd]').forEach(b => { const c = cmds[b.dataset.cmd]; if (c) b.disabled = c.enabled ? !c.enabled() : false; }); }
 
@@ -294,8 +294,8 @@ const App = (() => {
     { k: 'code', l: 'Genetic Code', w: 150, v: d => d.geneticCode || 1, r: d => (d.molType === 'Protein' || d.type === 'tree' || d.type === 'gel' || d.type === 'dotplot' ? '–' : Bio.codeName(d.geneticCode)) },
     { k: 'kind', l: 'Document Type', w: 110, v: d => kindName(d), r: d => esc(kindName(d)) },
   ];
-  function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type; }
-  function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot' }[d.type] || 'd-linear'; }
+  function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type === 'profile' ? 'Profile matches' : d.type; }
+  function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot', profile: 'd-msa' }[d.type] || 'd-linear'; }
   function tableDocs() {
     let docs = Store.docsIn(S.folderId);
     if (S.filter) docs = docs.filter(d => (d.name + ' ' + (d.description || '') + ' ' + (d.organism || '')).toLowerCase().includes(S.filter));
@@ -368,6 +368,7 @@ const App = (() => {
       return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Linear Map', 'Annotations', 'Restriction Sites', 'Fold', 'Repeats', 'Composition', 'Text View', 'Info'];
     }
     if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
+    if (d.type === 'profile') return ['Matches', 'Profile', 'Info'];
     if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Similarity', ...(d.molType === 'Protein' ? [] : ['Selection']), 'Lengths Graph', 'Distances', 'Text View', 'Info'];
     if (d.type === 'list') return ['Sequence View', 'Lengths Graph', 'Text View', 'Info'];
     if (d.type === 'tree') return ['Tree View', 'Text View', 'Info'];
@@ -689,6 +690,45 @@ const App = (() => {
         ${cell.map(c => `<tr><td>${esc(rows[c.i].name)} vs ${esc(rows[c.j].name)}</td><td class="num">${c.k.dN != null ? c.k.dN.toFixed(4) : '–'}</td><td class="num">${c.k.dS != null ? c.k.dS.toFixed(4) : '–'}</td><td class="num" style="color:${colour(c.k.omega)}">${c.k.omega != null ? c.k.omega.toFixed(3) : '–'}</td><td class="num">${c.k.S.toFixed(1)}</td><td class="num">${c.k.N.toFixed(1)}</td><td>${esc(c.k.verdict)}</td></tr>`).join('') || '<tr><td colspan="7" class="note">Needs at least two sequences.</td></tr>'}
         </tbody></table></div>
         ${d.rows.length > 12 ? '<p class="note">Showing the first twelve sequences.</p>' : ''}`;
+    },
+    'Matches': (d, pane) => {
+      pane.innerHTML = `<div class="section-h">${esc(d.description)}</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Sequence</th><th>Position</th><th>Strand</th><th>Match</th><th>Score</th><th>% of best</th><th></th></tr></thead><tbody>
+        ${d.hits.map((h, i) => `<tr data-i="${i}"><td>${esc(h.name)}</td><td class="num">${fmt(h.start + 1)}–${fmt(h.end)}</td><td>${h.strand < 0 ? 'reverse' : 'forward'}</td><td style="font-family:var(--font-mono)">${esc(h.match)}</td><td class="num">${h.score.toFixed(1)}</td><td class="num">${(h.fraction * 100).toFixed(0)}%</td><td><span class="bar" style="width:${Math.max(2, h.fraction * 110)}px"></span></td></tr>`).join('') || '<tr><td colspan="7" class="note">No match above the threshold.</td></tr>'}
+        </tbody></table></div><p class="note">Double-click a row to open that sequence with the match selected. Score is in bits above the background; 100% is the best any sequence could score against this profile.</p>
+        <div class="grid-tools" style="margin-top:12px"><button class="btn" type="button" id="pfAnn">Annotate matches on their sequences</button></div>`;
+      $('#pfAnn', pane).onclick = () => {
+        Store.checkpoint('Annotate profile matches');
+        let n = 0;
+        for (const h of d.hits) {
+          const t = Store.doc(h.docId); if (!t) continue;
+          t.annotations = t.annotations || [];
+          t.annotations.push({ name: `${d.name} ${Math.round(h.fraction * 100)}%`, type: 'misc_feature', start: h.start, end: h.end, strand: h.strand, color: '#9a7bf0' });
+          Store.touch(t); n++;
+        }
+        Store.commit(); toast(n ? `Annotated ${n} match${n === 1 ? '' : 'es'}` : 'Those sequences are gone', !n);
+      };
+      pane.addEventListener('dblclick', e => {
+        const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+        const h = d.hits[+tr.dataset.i], t = Store.doc(h.docId);
+        if (!t) return toast('That document no longer exists', true);
+        S.folderId = t.folderId; App.select([t.id]); App.renderTree();
+        setTimeout(() => App.viewer?.selectRange(0, h.start, h.end), 60);
+      });
+    },
+    'Profile': (d, pane) => {
+      const p = d.profile, letters = Object.keys(p.columns[0].scores);
+      const tile = (k, v, s2) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s2}</div></div>`;
+      pane.innerHTML = `<div class="stat-row">
+          ${tile('Columns', fmt(p.length), `from ${fmt(p.depth)} sequences`)}
+          ${tile('Information', p.information.toFixed(1), 'bits in total')}
+          ${tile('Best possible score', p.maxScore.toFixed(1), 'bits above background')}
+        </div>
+        <div class="section-h">Consensus</div><div class="dotbracket">${esc(p.consensus)}</div>
+        <div class="section-h">Scores by column (bits above background)</div>
+        <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Column</th>${letters.map(l => `<th>${l}</th>`).join('')}<th>Best</th><th>Information</th></tr></thead><tbody>
+        ${p.columns.map((c, i) => `<tr><td class="num">${i + 1}</td>${letters.map(l => `<td class="num" style="color:${c.scores[l] > 0.5 ? 'var(--good)' : c.scores[l] < -1 ? 'var(--faint)' : 'inherit'}">${c.scores[l].toFixed(2)}</td>`).join('')}<td><span class="chip"><i style="background:${Views.resColor(c.bestLetter, p.protein)}"></i>${c.bestLetter}</span></td><td class="num">${c.information.toFixed(2)}</td></tr>`).join('')}
+        </tbody></table></div>`;
     },
     'Repeats': (d, pane) => {
       const seq = Bio.ungap(d.seq);
@@ -1050,6 +1090,7 @@ const App = (() => {
       const reshape = fn => { Store.checkpoint('Reshape tree'); d.newick = Bio.toNewick(fn(Bio.parseNewick(d.newick))); Store.touch(d); Store.commit(); draw(); };
       const draw = () => {
         pane.innerHTML = `<div class="grid-tools">
+            <label class="fld check"><span>Layout</span><select id="trLayout"><option value="rect" ${S.treeLayout !== 'radial' ? 'selected' : ''}>Rectangular</option><option value="radial" ${S.treeLayout === 'radial' ? 'selected' : ''}>Radial</option></select></label>
             <label class="fld check"><input type="checkbox" id="trBl" ${S.treeLengths ? 'checked' : ''}><span>Branch lengths</span></label>
             ${hasSupport ? `<label class="fld check"><input type="checkbox" id="trSup" ${S.treeSupport !== false ? 'checked' : ''}><span>Support values</span></label>` : ''}
             <span class="vt-sep"></span>
@@ -1057,7 +1098,10 @@ const App = (() => {
             <button class="btn" type="button" id="trMid">Midpoint root</button>
             <label class="fld check"><span>Outgroup</span><select id="trOut"><option value="">—</option>${tips.map(t => `<option>${esc(t)}</option>`).join('')}</select></label>
             <span style="flex:1"></span><span class="note">${esc(d.method || '')}${hasSupport ? ' · support from bootstrap replicates' : ''}</span>
-          </div><div style="overflow-x:auto">${Views.treeSVG(d.newick, { lengths: S.treeLengths, support: hasSupport && S.treeSupport !== false, width: Math.max(560, Math.min(1100, pane.clientWidth - 40)) })}</div>`;
+          </div><div style="overflow-x:auto">${S.treeLayout === 'radial'
+            ? Views.radialTreeSVG(d.newick, { lengths: S.treeLengths, support: hasSupport && S.treeSupport !== false, size: Math.max(420, Math.min(780, pane.clientWidth - 60)) })
+            : Views.treeSVG(d.newick, { lengths: S.treeLengths, support: hasSupport && S.treeSupport !== false, width: Math.max(560, Math.min(1100, pane.clientWidth - 40)) })}</div>`;
+        $('#trLayout', pane).onchange = e => { S.treeLayout = e.target.value; App.savePrefs(); draw(); };
         $('#trBl', pane).onchange = e => { S.treeLengths = e.target.checked; draw(); };
         if (hasSupport) $('#trSup', pane).onchange = e => { S.treeSupport = e.target.checked; draw(); };
         $('#trLad', pane).onclick = () => reshape(t => Bio.ladderize(t));

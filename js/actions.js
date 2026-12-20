@@ -387,10 +387,13 @@
   }, { enabled: () => seqDocs().length >= 2 });
   cmd('consensusSeq', 'Generate Consensus Sequence…', () => {
     const a = alnDoc();
-    dialog({ title: 'Generate Consensus', body: F.select('thr', 'Threshold', [['0', 'Majority (highest frequency)'], ['0.5', '50% — otherwise N'], ['0.75', '75% — otherwise N'], ['0.9', '90% — otherwise N']], '0') + F.check('gaps', 'Remove gaps from the result', true) + F.check('trim', 'Trim columns without coverage at the ends', true), buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, action: api => {
-      const o = api.vals(); const sub = a.subtype === 'contig' ? a.rows.filter(r => !r.ref) : a.rows; let s = Bio.consensus(sub, a.ncols, { threshold: +o.thr, noCoverage: '?' }).seq;
+    dialog({ title: 'Generate Consensus', body: F.select('thr', 'Threshold', [['0', 'Majority (highest frequency)'], ['iupac', 'Ambiguity codes (IUPAC) for mixed columns'], ['0.5', '50% — otherwise N'], ['0.75', '75% — otherwise N'], ['0.9', '90% — otherwise N']], '0') + F.check('gaps', 'Remove gaps from the result', true) + F.check('trim', 'Trim columns without coverage at the ends', true), buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, action: api => {
+      const o = api.vals(); const sub = a.subtype === 'contig' ? a.rows.filter(r => !r.ref) : a.rows;
+      let s = o.thr === 'iupac'
+        ? Bio.iupacConsensus(sub, a.ncols, { noCoverage: '?' })
+        : Bio.consensus(sub, a.ncols, { threshold: +o.thr, noCoverage: '?' }).seq;
       if (o.trim) s = s.replace(/^\?+|\?+$/g, ''); s = s.replace(/\?/g, 'N'); if (o.gaps) s = s.replace(/-/g, '');
-      Store.checkpoint('Consensus'); addDocs([rec2doc({ name: a.name + ' consensus', seq: s, molType: a.molType || 'DNA', description: `Consensus of ${sub.length} sequences` })]);
+      Store.checkpoint('Consensus'); addDocs([rec2doc({ name: a.name + ' consensus', seq: s, molType: a.molType || 'DNA', description: `Consensus of ${sub.length} sequences${o.thr === 'iupac' ? ', ambiguity coded' : ''}` })]);
     } }] });
   }, { enabled: () => !!alnDoc() });
   cmd('preferences', 'Preferences…', () => dialog({ title: 'Preferences',
@@ -750,6 +753,117 @@
     V()?.invalidate(); App.renderViewer(true); App.renderTable();
     toast(`Removed ${fmt(dropped)} all-gap column${dropped === 1 ? '' : 's'}`);
   }, { enabled: () => !!alnDoc() });
+
+  cmd('profileSearch', 'Search with a Profile…', () => {
+    const a = alnDoc();
+    const rows = a.subtype === 'contig' ? a.rows.filter(r => !r.ref) : a.rows;
+    const protein = a.molType === 'Protein';
+    let profile;
+    try { profile = Bio.buildProfile(rows, a.ncols, { protein }); }
+    catch (e) { return toast(e.message, true); }
+    dialog({
+      title: 'Search with a Profile',
+      body: `<p>Scores every position of each target against this ${fmt(profile.length)}-column profile built from ${fmt(rows.length)} sequences. A column the family never varies counts for far more than one that drifts, which is what a plain motif search cannot do.</p>`
+        + `<dl class="info-grid"><dt>Consensus</dt><dd style="font-family:var(--font-mono);overflow-wrap:anywhere">${esc(profile.consensus)}</dd><dt>Information</dt><dd>${profile.information.toFixed(1)} bits over ${fmt(profile.length)} columns</dd></dl>`
+        + F.row(F.num('min', 'Minimum score (% of best possible)', 80, { min: 40, max: 100 }), F.select('scope', 'Search', [['all', 'All documents'], ['folder', `Current folder (${esc(Store.folder(S.folderId).name)})`]], 'all'))
+        + (protein ? '' : F.check('both', 'Both strands', true))
+        + F.text('name', 'Name', `Profile hits: ${a.name.replace(/ alignment$/, '')}`),
+      buttons: [{ label: 'Cancel' }, { label: 'Search', primary: true, action: api => busy('Scanning', () => {
+        const o = api.vals();
+        const pool = Store.db.docs.filter(x => x.folderId !== 'trash' && (o.scope === 'all' || x.folderId === S.folderId) && x.type === 'sequence' && (x.molType === 'Protein') === protein);
+        const hits = [];
+        for (const x of pool) {
+          for (const h of Bio.scanProfile(profile, x.seq, { minFraction: (o.min || 80) / 100, bothStrands: o.both })) {
+            hits.push({ ...h, docId: x.id, name: x.name });
+          }
+        }
+        hits.sort((p, q) => q.score - p.score);
+        Store.checkpoint('Profile search');
+        addDocs([{ type: 'profile', name: o.name, profile, hits: hits.slice(0, 500), molType: a.molType,
+          description: `${hits.length} match${hits.length === 1 ? '' : 'es'} at ${o.min}% in ${fmt(pool.length)} sequences · profile of ${fmt(rows.length)} sequences, ${fmt(profile.length)} columns` }]);
+        toast(hits.length ? `${hits.length} match${hits.length === 1 ? '' : 'es'} across ${new Set(hits.map(h => h.docId)).size} sequence(s)` : 'Nothing scored above the threshold', !hits.length);
+      }) }],
+    });
+  }, { enabled: () => !!alnDoc() && alnDoc().rows.length >= 3 });
+
+  cmd('enzymeChooser', 'Choose Cloning Enzymes…', () => {
+    const dna = Store.db.docs.filter(x => x.type === 'sequence' && x.molType !== 'Protein' && x.folderId !== 'trash');
+    const opts = dna.map(x => [x.id, `${x.name} (${fmt(Bio.ungap(x.seq).length)} bp)`]);
+    const sel = dnaDocs();
+    const api = dialog({
+      title: 'Choose Cloning Enzymes', wide: true,
+      body: F.row(F.select('vec', 'Should cut (vector)', opts, (sel[0] || dna[0]).id), F.select('ins', 'Should not cut (insert)', opts, (sel[1] || dna.find(x => x.id !== (sel[0] || dna[0]).id) || dna[0]).id))
+        + F.row(F.num('minCuts', 'Fewest cuts in the vector', 1, { min: 1 }), F.num('maxCuts', 'Most cuts in the vector', 1, { min: 1 }))
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Enzyme</th><th>Site</th><th>Overhang</th><th>Cuts vector</th><th>Cuts insert</th><th>Positions in vector</th></tr></thead><tbody data-res></tbody></table></div>`
+        + F.note('An enzyme that cuts the vector once and never cuts the insert gives a clean directional path. Two such enzymes with different overhangs stop the insert going in backwards.'),
+      buttons: [{ label: 'Close', primary: true }],
+    });
+    const go = () => {
+      const o = api.vals(), v = Store.doc(o.vec), ins = Store.doc(o.ins);
+      const vSites = {}, iSites = {};
+      Bio.findSites(v.seq, v.topology === 'circular').forEach(x => { vSites[x.enzyme] = (vSites[x.enzyme] || []).concat(x.cut); });
+      Bio.findSites(ins.seq, ins.topology === 'circular').forEach(x => { iSites[x.enzyme] = (iSites[x.enzyme] || []).concat(x.cut); });
+      const rows = Bio.ENZYMES
+        .map(e => ({ e, v: (vSites[e.name] || []).length, i: (iSites[e.name] || []).length, pos: vSites[e.name] || [] }))
+        .filter(r => r.v >= (o.minCuts || 1) && r.v <= (o.maxCuts || 1) && r.i === 0)
+        .sort((a, b) => a.v - b.v || a.e.name.localeCompare(b.e.name));
+      const over = e => (e.cut3 === e.cut ? 'blunt' : `${e.cut3 > e.cut ? "5'" : "3'"} ${Math.abs(e.cut3 - e.cut)} nt`);
+      $('[data-res]', api.form).innerHTML = rows.length
+        ? rows.map(r => `<tr><td>${esc(r.e.name)}${r.e.iis ? ' <span class="note">(Type IIS)</span>' : ''}</td><td style="font-family:var(--font-mono)">${esc(r.e.site)}</td><td>${over(r.e)}</td><td class="num">${r.v}</td><td class="num">${r.i}</td><td>${r.pos.slice(0, 8).map(fmt).join(', ')}${r.pos.length > 8 ? ' …' : ''}</td></tr>`).join('')
+        : '<tr><td colspan="6">No enzyme in the table fits. Widen the cut range, or pick a different pair.</td></tr>';
+    };
+    api.form.addEventListener('change', go); go();
+  }, { enabled: () => Store.db.docs.filter(x => x.type === 'sequence' && x.molType !== 'Protein' && x.folderId !== 'trash').length >= 2 });
+
+  cmd('report', 'Document Report…', () => {
+    const d = curDoc(), st = Store.stats(d);
+    const esc2 = Views.esc;
+    const row = (k, v) => `<tr><th>${esc2(k)}</th><td>${v}</td></tr>`;
+    let body = `<table><tbody>
+      ${row('Document', esc2(d.name))}
+      ${row('Type', esc2(App.kindName(d)))}
+      ${d.description ? row('Description', esc2(d.description)) : ''}
+      ${d.organism ? row('Organism', esc2(d.organism)) : ''}
+      ${row('Folder', esc2(Store.folderPath(d.folderId)))}
+      ${st.length ? row('Length', `${fmt(st.length)} ${d.type === 'alignment' ? 'columns' : d.molType === 'Protein' ? 'aa' : 'bp'}`) : ''}
+      ${st.gc != null ? row('GC content', (st.gc * 100).toFixed(1) + '%') : ''}
+      ${d.type !== 'sequence' ? row('Sequences', fmt(st.n)) : ''}
+      ${st.pairwise != null ? row('Pairwise identity', (st.pairwise * 100).toFixed(1) + '%') : ''}
+      ${d.topology ? row('Topology', esc2(d.topology)) : ''}
+      ${d.molType !== 'Protein' && d.type === 'sequence' ? row('Genetic code', esc2(Bio.codeName(d.geneticCode))) : ''}
+      ${row('Modified', new Date(d.modified).toLocaleString())}
+      ${d.notes ? row('Notes', esc2(d.notes).replace(/\n/g, '<br>')) : ''}
+    </tbody></table>`;
+    if (d.type === 'sequence' && (d.annotations || []).length) {
+      body += `<h2>Annotations (${d.annotations.length})</h2><table><thead><tr><th>Name</th><th>Type</th><th>From</th><th>To</th><th>Length</th><th>Strand</th></tr></thead><tbody>${
+        d.annotations.slice().sort((a, b) => a.start - b.start).map(a => `<tr><td>${esc2(a.name)}</td><td>${esc2(a.type)}</td><td class="n">${fmt(a.start + 1)}</td><td class="n">${fmt(a.end)}</td><td class="n">${fmt(a.end - a.start)}</td><td>${a.strand < 0 ? 'reverse' : a.strand > 0 ? 'forward' : '—'}</td></tr>`).join('')}</tbody></table>`;
+    }
+    if (d.type === 'sequence' && d.molType !== 'Protein') {
+      const unique = Object.entries(Bio.findSites(d.seq, d.topology === 'circular').reduce((m, x) => { (m[x.enzyme] = m[x.enzyme] || []).push(x.cut); return m; }, {})).filter(([, v]) => v.length === 1);
+      if (unique.length) body += `<h2>Unique cutters (${unique.length})</h2><p>${unique.map(([k, v]) => `${esc2(k)} (${fmt(v[0])})`).join(' · ')}</p>`;
+    }
+    if (d.type === 'sequence' && d.molType === 'Protein') {
+      const p = Bio.proteinProps(d.seq);
+      body += `<h2>Protein properties</h2><table><tbody>${row('Molecular weight', (p.weight / 1000).toFixed(2) + ' kDa')}${row('Isoelectric point', p.pI.toFixed(2))}${row('GRAVY', p.gravy.toFixed(3))}${row('Extinction at 280 nm', fmt(p.extinctionReduced) + ' M⁻¹cm⁻¹ (reduced)')}</tbody></table>`;
+    }
+    if (d.type === 'alignment') {
+      body += `<h2>Sequences (${d.rows.length})</h2><table><thead><tr><th>Name</th><th>Ungapped length</th><th>Starts at column</th></tr></thead><tbody>${
+        d.rows.map(r => `<tr><td>${esc2(r.name)}${r.ref ? ' (reference)' : ''}</td><td class="n">${fmt(Bio.ungap(r.seq).length)}</td><td class="n">${fmt((r.start || 0) + 1)}</td></tr>`).join('')}</tbody></table>`;
+    }
+    const html = `<!doctype html><meta charset="utf-8"><title>${esc2(d.name)} — report</title>
+<style>
+ body{font:14px/1.5 "IBM Plex Sans",system-ui,sans-serif;color:#11161d;max-width:860px;margin:36px auto;padding:0 20px}
+ h1{font-size:21px;margin:0 0 4px} h2{font-size:15px;margin:26px 0 8px;border-bottom:1px solid #e4e7ec;padding-bottom:4px}
+ table{border-collapse:collapse;width:100%;margin:6px 0} th,td{border-bottom:1px solid #e9ecf1;padding:5px 8px;text-align:left;font-size:13px}
+ thead th{background:#f4f6f9;font-weight:600} tbody th{width:180px;color:#5b6673;font-weight:500}
+ td.n{text-align:right;font-variant-numeric:tabular-nums} .foot{margin-top:30px;color:#8a94a0;font-size:11.5px}
+ @media print{body{margin:0;max-width:none} h2{break-after:avoid} tr{break-inside:avoid}}
+</style>
+<h1>${esc2(d.name)}</h1><p style="color:#5b6673;margin:0 0 18px">${esc2(App.kindName(d))} · generated ${new Date().toLocaleString()}</p>
+${body}
+<p class="foot">Helix Workbench</p>`;
+    App.showText(`Report — ${d.name}`, html, d.name.replace(/\W+/g, '_') + '_report.html');
+  }, { enabled: () => !!curDoc() });
 
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[

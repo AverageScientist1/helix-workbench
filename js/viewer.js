@@ -580,6 +580,63 @@ const Views = (() => {
     return s;
   }
 
+  // ================= radial tree =================
+  // Leaves are spread evenly around the circle and every internal node sits at the mean
+  // angle of its children, so a clade reads as a wedge. Radius follows cumulative branch
+  // length, and labels flip on the left half so none of them read upside down.
+  function radialTreeSVG(newick, opt = {}) {
+    const t = Bio.parseNewick(newick), tips = Bio.leaves(t), n = tips.length;
+    if (!n) return '<p class="note">Empty tree.</p>';
+    let maxDepth = 0;
+    const setDepth = (nd, d) => { nd._d = d + (opt.lengths === false ? 1 : Math.max(0, nd.length || 0)); maxDepth = Math.max(maxDepth, nd._d); nd.children.forEach(c => setDepth(c, nd._d)); };
+    setDepth(t, opt.lengths === false ? -1 : -(t.length || 0));
+    if (maxDepth <= 0) maxDepth = 1;
+    const gap = 0.12;
+    let seen = 0;
+    const setAngle = nd => {
+      if (!nd.children.length) { nd._a = (seen++ / n) * (Math.PI * 2 - gap) - Math.PI / 2; return nd._a; }
+      nd.children.forEach(setAngle);
+      nd._a = (nd.children[0]._a + nd.children[nd.children.length - 1]._a) / 2;
+      return nd._a;
+    };
+    setAngle(t);
+    const longest = Math.max(...tips.map(l => l.name.length));
+    const labelPx = Math.min(190, longest * 6.6 + 16);
+    const size = Math.max(360, Math.min(opt.size || 640, 900));
+    const R = size / 2 - labelPx - 12;
+    const cx = size / 2, cy = size / 2;
+    const rOf = d => 14 + (d / maxDepth) * (R - 14);
+    const px = (r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+    let s = `<svg class="radial-svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="Radial tree">`;
+    const walk = nd => {
+      if (nd.children.length) {
+        const r = rOf(nd._d);
+        const a0 = nd.children[0]._a, a1 = nd.children[nd.children.length - 1]._a;
+        const [x0, y0] = px(r, a0), [x1, y1] = px(r, a1);
+        s += `<path class="br" d="M${x0.toFixed(1)},${y0.toFixed(1)} A${r.toFixed(1)},${r.toFixed(1)} 0 ${Math.abs(a1 - a0) > Math.PI ? 1 : 0} 1 ${x1.toFixed(1)},${y1.toFixed(1)}"/>`;
+        for (const c of nd.children) {
+          const [ax, ay] = px(r, c._a), [bx, by] = px(rOf(c._d), c._a);
+          s += `<path class="br" d="M${ax.toFixed(1)},${ay.toFixed(1)} L${bx.toFixed(1)},${by.toFixed(1)}"/>`;
+          walk(c);
+        }
+        if (opt.support && nd.support != null) { const [sx, sy] = px(r, nd._a); s += `<text class="sup" x="${sx.toFixed(1)}" y="${(sy - 3).toFixed(1)}" text-anchor="middle">${Math.round(nd.support)}</text>`; }
+      } else {
+        const r = rOf(nd._d), [x, y] = px(r, nd._a);
+        s += `<circle class="tip" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6"/>`;
+        const deg = (nd._a * 180) / Math.PI, flip = deg > 90 || deg < -90;
+        const [lx, ly] = px(r + 7, nd._a);
+        s += `<text class="tl" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${flip ? 'end' : 'start'}" dominant-baseline="middle" transform="rotate(${(flip ? deg + 180 : deg).toFixed(1)} ${lx.toFixed(1)} ${ly.toFixed(1)})">${esc(nd.name)}</text>`;
+      }
+    };
+    walk(t);
+    if (opt.lengths !== false) {
+      const bar = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1].find(v => v >= maxDepth / 5) || 1;
+      const w = (bar / maxDepth) * (R - 14);
+      s += `<path class="br" d="M14,${size - 16} H${(14 + w).toFixed(1)}"/><text class="bl" x="${(14 + w / 2).toFixed(1)}" y="${size - 5}" text-anchor="middle">${bar}</text>`;
+    }
+    return s + '</svg>';
+  }
+
   // ================= Virtual gel (SVG) =================
   const LADDER = [250, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000];
   function gelSVG(lanes, opt = {}) {
@@ -1014,5 +1071,5 @@ const Views = (() => {
     return s + '</svg>';
   }
 
-  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, arcSVG, ribbonSVG, linearMapSVG, similaritySVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
+  return { SeqViewer, MapView, TraceView, DotPlotView, treeSVG, radialTreeSVG, gelSVG, lengthsSVG, logoSVG, profileSVG, arcSVG, ribbonSVG, linearMapSVG, similaritySVG, refreshColors, annColor, resColor, alpha, fitText, esc, fmt, colors: () => C };
 })();

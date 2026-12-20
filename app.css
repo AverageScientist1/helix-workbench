@@ -419,6 +419,12 @@ table.grid { border-collapse: collapse; width: max-content; min-width: 100%; fon
 .tree-svg .tl { fill: var(--fg); font: 13px var(--font-ui); }
 .tree-svg .bl { fill: var(--muted); font: 10px var(--font-mono); }
 .tree-svg .sup { fill: var(--accent); font: 600 10px var(--font-mono); }
+.radial-svg { display: block; margin: 0 auto; }
+.radial-svg .br { fill: none; stroke: var(--fg); stroke-width: 1.4; }
+.radial-svg .tip { fill: var(--accent); }
+.radial-svg .tl { fill: var(--fg); font: 12px var(--font-ui); }
+.radial-svg .bl { fill: var(--muted); font: 10px var(--font-mono); }
+.radial-svg .sup { fill: var(--accent); font: 600 9.5px var(--font-mono); }
 .gel-svg .gel-bg { fill: #14171c; }
 .gel-svg .well { fill: #3a434d; }
 .gel-svg .band { fill: #f3f7ff; filter: drop-shadow(0 0 3px rgba(190, 215, 255, 0.85)); }

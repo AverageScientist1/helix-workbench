@@ -1713,6 +1713,91 @@ const Bio = (() => {
     return { tandem, inverted: invUnique, dispersed: dispersed.slice(0, opt.maxResults || 200) };
   }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, foldEnergy, findRepeats, chouFasman, codonAlign, bestCodingFrame, kaKs, slidingIdentity, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- position-specific scoring matrices ----------
+  // A profile built from an alignment scores each column separately, so a position the
+  // family never varies counts for far more than one that drifts freely. Pseudocounts
+  // scale with the square root of the alignment depth, which keeps a column seen in six
+  // sequences from claiming the certainty of one seen in six hundred.
+  const DNA_BG = { A: 0.25, C: 0.25, G: 0.25, T: 0.25 };
+  const AA_BG = { A: 0.0825, R: 0.0553, N: 0.0406, D: 0.0545, C: 0.0137, Q: 0.0393, E: 0.0675, G: 0.0707, H: 0.0227, I: 0.0596, L: 0.0966, K: 0.0584, M: 0.0242, F: 0.0386, P: 0.0470, S: 0.0656, T: 0.0534, W: 0.0108, Y: 0.0292, V: 0.0687 };
+  const IUPAC_FROM = { A: 'A', C: 'C', G: 'G', T: 'T', AG: 'R', CT: 'Y', CG: 'S', AT: 'W', GT: 'K', AC: 'M', CGT: 'B', AGT: 'D', ACT: 'H', ACG: 'V', ACGT: 'N' };
+  function buildProfile(rows, ncols, opt = {}) {
+    const protein = !!opt.protein;
+    const bg = protein ? AA_BG : DNA_BG;
+    const letters = Object.keys(bg);
+    const maxGap = opt.maxGap ?? 0.5;
+    const { cnt } = columnCounts(rows, ncols);
+    const depth = rows.length, pseudo = Math.sqrt(depth);
+    const columns = [];
+    for (let c = 0; c < ncols; c++) {
+      const o = cnt[c];
+      let observed = 0, gaps = 0;
+      for (const k in o) { if (k === ' ') continue; if (k === '-') gaps += o[k]; else if (bg[k] != null) observed += o[k]; }
+      if (!observed || gaps / Math.max(1, observed + gaps) > maxGap) continue;
+      const scores = {}, freqs = {};
+      let best = -Infinity, bestLetter = letters[0], entropy = 0;
+      for (const L of letters) {
+        const f = ((o[L] || 0) + pseudo * bg[L]) / (observed + pseudo);
+        freqs[L] = f;
+        const sc = Math.log2(f / bg[L]);
+        scores[L] = sc;
+        if (sc > best) { best = sc; bestLetter = L; }
+        if (f > 0) entropy -= f * Math.log2(f);
+      }
+      columns.push({ scores, freqs, best, bestLetter, information: Math.log2(letters.length) - entropy, sourceColumn: c });
+    }
+    if (!columns.length) throw new Error('No column of this alignment is solid enough to build a profile — every one is mostly gaps.');
+    const maxScore = columns.reduce((t, col) => t + col.best, 0);
+    const minScore = columns.reduce((t, col) => t + Math.min(...Object.values(col.scores)), 0);
+    return {
+      columns, length: columns.length, protein, depth, maxScore, minScore,
+      consensus: columns.map(c => c.bestLetter).join(''),
+      information: columns.reduce((t, c) => t + c.information, 0),
+    };
+  }
+  function scanProfile(profile, seq, opt = {}) {
+    const s = ungap(seq).toUpperCase(), L = profile.length, n = s.length;
+    const cutoff = opt.minFraction ?? 0.8;
+    const floorScore = profile.minScore, span = profile.maxScore - floorScore;
+    const hits = [];
+    const strands = profile.protein || opt.bothStrands === false ? [[s, 1]] : [[s, 1], [revcomp(s), -1]];
+    for (const [text, strand] of strands) {
+      for (let i = 0; i + L <= n; i++) {
+        let total = 0, bad = false;
+        for (let k = 0; k < L; k++) {
+          const sc = profile.columns[k].scores[text[i + k]];
+          if (sc == null) { bad = true; break; }
+          total += sc;
+        }
+        if (bad) continue;
+        const fraction = span > 0 ? (total - floorScore) / span : 0;
+        if (fraction < cutoff) continue;
+        const start = strand > 0 ? i : n - i - L;
+        hits.push({ start, end: start + L, strand, score: total, fraction, match: strand > 0 ? text.substr(i, L) : revcomp(text.substr(i, L)) });
+      }
+    }
+    hits.sort((a, b) => b.score - a.score);
+    const kept = [];
+    for (const h of hits) if (!kept.some(k => h.start < k.end && k.start < h.end)) kept.push(h);
+    return kept.sort((a, b) => a.start - b.start);
+  }
+
+  // ---------- ambiguity-coded consensus ----------
+  function iupacConsensus(rows, ncols, opt = {}) {
+    const threshold = opt.threshold ?? 0.25;
+    const { cnt } = columnCounts(rows, ncols);
+    let out = '';
+    for (let c = 0; c < ncols; c++) {
+      const o = cnt[c];
+      let total = 0;
+      for (const k in o) if (k !== ' ' && k !== '-') total += o[k];
+      if (!total) { out += opt.noCoverage ?? 'N'; continue; }
+      const present = ['A', 'C', 'G', 'T'].filter(b => (o[b] || 0) / total >= threshold);
+      out += present.length ? (IUPAC_FROM[present.join('')] || 'N') : 'N';
+    }
+    return out;
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, foldEnergy, findRepeats, buildProfile, scanProfile, iupacConsensus, chouFasman, codonAlign, bestCodingFrame, kaKs, slidingIdentity, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;
