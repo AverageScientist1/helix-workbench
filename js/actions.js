@@ -865,6 +865,251 @@ ${body}
     App.showText(`Report — ${d.name}`, html, d.name.replace(/\W+/g, '_') + '_report.html');
   }, { enabled: () => !!curDoc() });
 
+  // ============ public databases ============
+  function offlineNote(e) {
+    if (!e || !e.offline) return false;
+    dialog({ title: 'No way out to the network', body: `<p>${esc(e.message)}</p>`, buttons: [{ label: 'Close', primary: true }] });
+    return true;
+  }
+  const runOnline = async fn => { try { return await fn(); } catch (e) { if (!offlineNote(e)) toast(e.message, true); return null; } };
+  const blastEmail = () => { try { return localStorage.getItem('helix-contact') || ''; } catch (_) { return ''; } };
+  const rememberEmail = v => { try { localStorage.setItem('helix-contact', v); } catch (_) { /* storage blocked */ } };
+
+  cmd('fetchAccession', 'Fetch by Accession…', () => {
+    dialog({
+      title: 'Fetch by Accession',
+      body: F.row(F.text('ids', 'Accessions, separated by spaces or commas', '', 'L09137.2 M62653.1'), F.select('db', 'Database', Online.ENTREZ_DBS, 'nuccore'))
+        + F.note('Records come from the NCBI Entrez databases. Nucleotide records arrive as GenBank, with their feature tables; everything else arrives as FASTA.'),
+      buttons: [{ label: 'Cancel' }, { label: 'Fetch', primary: true, action: api => busy('Fetching from NCBI', async () => {
+        const o = api.vals();
+        const text = await runOnline(() => Online.ncbiFetch(o.ids, o.db));
+        if (text == null) return false;
+        const n = App.importText(text, 'NCBI record');
+        if (!n) return false;
+      }) }],
+    });
+  });
+
+  cmd('searchNCBI', 'Search NCBI…', () => {
+    let found = [];
+    const api = dialog({
+      title: 'Search NCBI', wide: true,
+      body: F.row(F.text('term', 'Search', '', 'green fluorescent protein AND Aequorea[Organism]'), F.select('db', 'Database', Online.ENTREZ_DBS, 'nuccore'), F.num('limit', 'Results', 25, { min: 5, max: 100 }))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Search</button><span class="note" data-msg>Entrez query syntax works here: field tags such as <b>[Organism]</b> or <b>[Title]</b>, and AND / OR / NOT.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>Accession</th><th>Title</th><th>Organism</th><th>Length</th></tr></thead><tbody data-res></tbody></table></div>`,
+      buttons: [{ label: 'Close' }, { label: 'Import ticked', primary: true, action: () => grab() }],
+    });
+    const go = () => busy('Searching NCBI', async () => {
+      const o = api.vals();
+      const res = await runOnline(() => Online.ncbiSearch(o.term, o.db, o.limit));
+      if (!res) return;
+      found = res.records;
+      $('[data-msg]', api.form).textContent = `${fmt(res.total)} record${res.total === 1 ? '' : 's'} match; showing ${found.length}.`;
+      $('[data-res]', api.form).innerHTML = found.length
+        ? found.map((r, i) => `<tr><td><input type="checkbox" name="pick" value="${i}" ${i < 5 ? 'checked' : ''} aria-label="${esc(r.accession)}"></td><td>${esc(r.accession)}</td><td title="${esc(r.title)}">${esc(r.title.length > 72 ? r.title.slice(0, 71) + '…' : r.title)}</td><td>${esc(r.organism)}</td><td class="num">${r.length ? fmt(r.length) : '—'}</td></tr>`).join('')
+        : '<tr><td colspan="5">Nothing matched.</td></tr>';
+    });
+    $('[data-go]', api.form).onclick = go;
+    function grab() {
+      const picks = $$('input[name=pick]:checked', api.form).map(x => found[+x.value]).filter(Boolean);
+      if (!picks.length) { toast('Tick at least one record.', true); return false; }
+      const db = api.vals().db;
+      busy(`Fetching ${picks.length} record${picks.length === 1 ? '' : 's'}`, async () => {
+        const text = await runOnline(() => Online.ncbiFetch(picks.map(p => p.accession), db));
+        if (text != null) App.importText(text, 'NCBI record');
+      });
+    }
+  });
+
+  cmd('uniprotLookup', 'UniProt…', () => {
+    let found = [];
+    const api = dialog({
+      title: 'UniProt', wide: true,
+      body: F.row(F.text('q', 'Search', '', 'green fluorescent protein AND reviewed:true'), F.num('limit', 'Results', 25, { min: 5, max: 100 }))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Search</button><span class="note" data-msg>Add <b>reviewed:true</b> to see only the manually curated Swiss-Prot entries.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>Accession</th><th>Name</th><th>Gene</th><th>Organism</th><th>Length</th><th>Curated</th></tr></thead><tbody data-res></tbody></table></div>`,
+      buttons: [{ label: 'Close' }, { label: 'Import ticked', primary: true, action: () => grab() }],
+    });
+    const go = () => busy('Searching UniProt', async () => {
+      const o = api.vals();
+      const res = await runOnline(() => Online.uniprotSearch(o.q, o.limit));
+      if (!res) return;
+      found = res;
+      $('[data-msg]', api.form).textContent = `${found.length} entr${found.length === 1 ? 'y' : 'ies'}.`;
+      $('[data-res]', api.form).innerHTML = found.length
+        ? found.map((r, i) => `<tr><td><input type="checkbox" name="pick" value="${i}" ${i < 3 ? 'checked' : ''} aria-label="${esc(r.accession)}"></td><td>${esc(r.accession)}</td><td>${esc(r.name)}</td><td>${esc(r.gene)}</td><td><i>${esc(r.organism)}</i></td><td class="num">${r.length ? fmt(r.length) : '—'}</td><td>${r.reviewed ? '<span style="color:var(--good)">Swiss-Prot</span>' : '<span class="note">TrEMBL</span>'}</td></tr>`).join('')
+        : '<tr><td colspan="7">Nothing matched.</td></tr>';
+    });
+    $('[data-go]', api.form).onclick = go;
+    function grab() {
+      const picks = $$('input[name=pick]:checked', api.form).map(x => found[+x.value]).filter(Boolean);
+      if (!picks.length) { toast('Tick at least one entry.', true); return false; }
+      busy(`Fetching ${picks.length} entr${picks.length === 1 ? 'y' : 'ies'}`, async () => {
+        const docs = [];
+        for (const p of picks) {
+          const e = await runOnline(() => Online.uniprotEntry(p.accession));
+          if (!e || !e.sequence) continue;
+          docs.push({
+            type: 'sequence', name: `${e.id || e.accession}`, seq: e.sequence, molType: 'Protein', topology: 'linear',
+            annotations: e.features, organism: e.organism,
+            description: `${e.name}${e.gene ? ` (${e.gene})` : ''} · UniProt ${e.accession}`,
+            notes: [e.function, e.pdb.length ? `Structures in the PDB: ${e.pdb.slice(0, 20).map(x => x.id).join(', ')}${e.pdb.length > 20 ? ` and ${e.pdb.length - 20} more` : ''}.` : ''].filter(Boolean).join('\n\n'),
+            pdb: e.pdb.slice(0, 40),
+          });
+        }
+        if (!docs.length) return;
+        Store.checkpoint('Import from UniProt');
+        addDocs(docs);
+        toast(`Imported ${docs.length} protein${docs.length === 1 ? '' : 's'} with their annotated features`);
+      });
+    }
+  });
+
+  cmd('pdbLookup', 'Structures for this Protein…', () => {
+    const d = curDoc();
+    const listed = (d && d.pdb) || [];
+    const api = dialog({
+      title: `Structures — ${d.name}`, wide: true,
+      body: listed.length
+        ? `<p>UniProt lists ${fmt(listed.length)} structure${listed.length === 1 ? '' : 's'} for this entry. Pick one to look it up in the Protein Data Bank.</p>`
+          + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>PDB</th><th>Method</th><th>Resolution</th><th>Chains</th></tr></thead><tbody>${
+            listed.map((x, i) => `<tr><td><input type="radio" name="pdb" value="${esc(x.id)}" ${i ? '' : 'checked'} aria-label="${esc(x.id)}"></td><td>${esc(x.id)}</td><td>${esc(x.method)}</td><td>${esc(x.resolution)}</td><td>${esc(x.chains)}</td></tr>`).join('')}</tbody></table></div>`
+          + '<div data-detail></div>'
+        : F.text('id', 'PDB identifier', '', '1EMA') + '<div data-detail></div>',
+      buttons: [{ label: 'Close' }, { label: 'Look up', primary: true, action: () => { show(); return false; } }],
+    });
+    function show() {
+      const id = listed.length ? $('input[name=pdb]:checked', api.form)?.value : api.vals().id;
+      if (!id) { toast('Give a PDB identifier.', true); return; }
+      busy(`Looking up ${id}`, async () => {
+        const e = await runOnline(() => Online.pdbEntry(id.trim().toUpperCase()));
+        if (!e) return;
+        $('[data-detail]', api.form).innerHTML = `<div class="section-h">${esc(e.id)}</div><dl class="info-grid">
+          <dt>Title</dt><dd>${esc(e.title)}</dd>
+          <dt>Method</dt><dd>${esc(e.method)}</dd>
+          ${e.resolution != null ? `<dt>Resolution</dt><dd>${e.resolution} Å</dd>` : ''}
+          ${e.weight != null ? `<dt>Mass</dt><dd>${Math.round(e.weight)} kDa</dd>` : ''}
+          <dt>Deposited</dt><dd>${esc(e.deposited)}</dd>
+          ${e.citation ? `<dt>Primary citation</dt><dd>${esc(e.citation)}${e.doi ? ` · <a href="https://doi.org/${esc(e.doi)}" target="_blank" rel="noopener">doi:${esc(e.doi)}</a>` : ''}</dd>` : ''}
+          <dt>At the PDB</dt><dd><a href="https://www.rcsb.org/structure/${esc(e.id)}" target="_blank" rel="noopener">rcsb.org/structure/${esc(e.id)}</a></dd>
+        </dl>`;
+      });
+    }
+    if (listed.length) show();
+  }, { enabled: () => !!curDoc() && (curDoc().molType === 'Protein' || (curDoc().pdb || []).length) });
+
+  cmd('blastSearch', 'BLAST…', () => {
+    const recs = seqRecords();
+    const sel = App.viewer?.selectionInfo?.();
+    const first = recs[0];
+    const seq = sel && sel.ungapped >= 20 ? sel.text : first ? first.seq : '';
+    const protein = first ? first.molType === 'Protein' : false;
+    const api = dialog({
+      title: 'BLAST', wide: true,
+      body: F.area('seq', 'Query sequence', seq ? Bio.wrap(seq.slice(0, 20000), 70) : '')
+        + F.row(F.select('stype', 'Query is', [['dna', 'Nucleotide'], ['protein', 'Protein']], protein ? 'protein' : 'dna'),
+                F.select('program', 'Program', [['', 'loading…']], ''),
+                F.select('database', 'Database', [['', 'loading…']], ''))
+        + F.row(F.select('exp', 'E-value cutoff', ['1e-50', '1e-20', '1e-10', '1e-5', '0.001', '0.01', '1', '10'], '1e-5'), F.num('hits', 'Most hits', 50, { min: 5, max: 500 }),
+                F.text('email', 'Your email address', blastEmail()))
+        + F.note('The search runs at the EBI Job Dispatcher, which hosts NCBI BLAST. EBI asks every caller for a contact address so they can get in touch about heavy use — it goes to EBI with the job and is kept in this browser, nowhere else. Leave it blank and the search will not run.')
+        + `<div data-progress></div>`,
+      buttons: [{ label: 'Cancel' }, { label: 'Search', primary: true, action: api2 => start(api2) }],
+    });
+    let params = null;
+    const fill = () => {
+      if (!params) return;
+      const stype = api.vals().stype;
+      const progs = params.programs.filter(p => p.contexts.some(c => (stype === 'dna' ? c === 'nucleotide' || c === 'vectors' : c === 'protein')));
+      const dbs = params.databases.filter(p => p.contexts.some(c => (stype === 'dna' ? c === 'nucleotide' || c === 'vectors' || c === 'enanucleotide' : c === 'protein')));
+      const prefProg = stype === 'dna' ? 'blastn' : 'blastp';
+      const prefDb = stype === 'dna' ? ['em_rel_std', 'em_all', 'em_std'] : ['uniprotkb_swissprot', 'uniprotkb'];
+      const set = (name, list, preferred) => {
+        const el = $(`[name=${name}]`, api.form);
+        el.innerHTML = list.map(x => `<option value="${esc(x.value)}">${esc(x.label.length > 58 ? x.label.slice(0, 57) + '…' : x.label)}</option>`).join('');
+        const want = [].concat(preferred).find(v => list.some(x => x.value === v));
+        if (want) el.value = want;
+      };
+      set('program', progs, prefProg);
+      set('database', dbs, prefDb);
+    };
+    busy('Asking EBI which databases it offers', async () => {
+      params = await runOnline(() => Online.blastParameters());
+      if (!params) { $('[name=program]', api.form).innerHTML = '<option>unavailable</option>'; $('[name=database]', api.form).innerHTML = '<option>unavailable</option>'; return; }
+      fill();
+    });
+    $('[name=stype]', api.form).addEventListener('change', fill);
+
+    function start(api2) {
+      const o = api2.vals();
+      const query = Bio.clean(o.seq.replace(/^>.*$/gm, ''), o.stype === 'protein');
+      if (query.length < 20) { toast('The query needs at least twenty residues.', true); return false; }
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((o.email || '').trim())) { toast('EBI requires a contact address before it will accept a job.', true); return false; }
+      if (!o.program || !o.database) { toast('Pick a program and a database.', true); return false; }
+      rememberEmail(o.email.trim());
+      const prog = $('[data-progress]', api.form);
+      const cancel = { aborted: false };
+      prog.innerHTML = `<div class="section-h">Running</div><div class="progress"><i style="width:8%"></i></div><p class="note" data-state>Submitting the job…</p>`;
+      (async () => {
+        try {
+          const id = await Online.blastSubmit({
+            email: o.email.trim(), sequence: query, program: o.program, database: o.database,
+            stype: o.stype, exp: o.exp, hits: o.hits, title: (recs[0] && recs[0].name) || 'Helix Workbench',
+          });
+          $('[data-state]', prog).textContent = `Job ${id} accepted; waiting for EBI.`;
+          await Online.blastWait(id, {
+            signal: cancel,
+            onTick: (secs, state) => {
+              const bar = $('.progress i', prog);
+              if (bar) bar.style.width = Math.min(92, 8 + secs * 1.6) + '%';
+              $('[data-state]', prog).textContent = `${state === 'RUNNING' ? 'Running' : state} at EBI — ${secs} s elapsed. You can leave this open.`;
+            },
+          });
+          $('.progress i', prog).style.width = '100%';
+          $('[data-state]', prog).textContent = 'Collecting the report…';
+          const [jsonText, plain] = await Promise.all([
+            Online.blastResult(id, 'json').catch(() => ''),
+            Online.blastResult(id, 'out').catch(() => ''),
+          ]);
+          const hits = Online.parseBlastJSON(jsonText);
+          Store.checkpoint('BLAST');
+          addDocs([{
+            type: 'blast', name: `BLAST: ${(recs[0] && recs[0].name) || 'query'}`,
+            description: `${hits ? hits.length : 0} hits · ${o.program} against ${o.database} · E ≤ ${o.exp} · job ${id}`,
+            hits: hits || [], report: plain.slice(0, 400000), jobId: id,
+            program: o.program, database: o.database, query, molType: o.stype === 'protein' ? 'Protein' : 'DNA',
+          }]);
+          api.close();
+          toast(hits ? `${hits.length} hit${hits.length === 1 ? '' : 's'} from ${o.database}` : 'BLAST finished; the structured result could not be read, so the plain report is in the document.', !hits);
+        } catch (e) {
+          if (!offlineNote(e)) { $('[data-state]', prog).innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+        }
+      })();
+      return false;
+    }
+  }, { enabled: () => seqRecords().length > 0 || !!App.viewer });
+
+  cmd('onlineStatus', 'Service Status…', () => {
+    const rows = [
+      ['NCBI Entrez', 'fetching records and searching', () => Online.ncbiSearch('pUC19', 'nuccore', 1)],
+      ['UniProt', 'protein entries and their features', () => Online.uniprotSearch('gfp', 1)],
+      ['RCSB PDB', 'structure metadata', () => Online.pdbEntry('1EMA')],
+      ['EBI Job Dispatcher', 'runs NCBI BLAST', () => Online.blastParameters()],
+    ];
+    const api = dialog({
+      title: 'Service Status', wide: true,
+      body: `<p>These are the public services this app talks to. Each one has to send the browser permission to be called from another page, which is why NCBI's own BLAST endpoint is not among them — it sends none, so the search goes through EBI, which runs the same NCBI BLAST.</p>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Service</th><th>Used for</th><th>Reachable</th></tr></thead><tbody>${
+          rows.map((r, i) => `<tr><td>${esc(r[0])}</td><td class="note">${esc(r[1])}</td><td data-s="${i}">checking…</td></tr>`).join('')}</tbody></table></div>`,
+      buttons: [{ label: 'Close', primary: true }],
+    });
+    rows.forEach(async (r, i) => {
+      const cell = $(`[data-s="${i}"]`, api.form);
+      try { await r[2](); cell.innerHTML = '<span style="color:var(--good)">yes</span>'; }
+      catch (e) { cell.innerHTML = `<span style="color:var(--bad)">no</span> <span class="note">${esc(e.offline ? 'blocked by this page' : e.message.slice(0, 90))}</span>`; }
+    });
+  });
+
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[
     ['Ctrl O', 'Import files'], ['Ctrl V', 'Paste sequences / FASTA / GenBank from the clipboard'], ['Ctrl Alt N', 'New sequence'], ['Ctrl Shift N', 'New folder'], ['Ctrl S', 'Save'], ['Ctrl Z / Ctrl Y', 'Undo / redo'],

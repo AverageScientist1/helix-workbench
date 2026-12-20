@@ -130,6 +130,7 @@ const App = (() => {
       { cmd: 'find' }, { cmd: 'findPrev' }, { cmd: 'findNext' }, '-', { cmd: 'findDuplicates' }, { cmd: 'batchRename' }, { cmd: 'nextAnnotation' }, { cmd: 'gotoBase' }],
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
+    Online: [{ cmd: 'blastSearch' }, '-', { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'pdbLookup' }, '-', { cmd: 'onlineStatus' }],
     Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
       { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }] }, '-', { cmd: 'simSearch' }, { cmd: 'profileSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'tidyAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
@@ -151,7 +152,7 @@ const App = (() => {
   // ================= toolbar =================
   function buildToolbar() {
     const T = [['back', 'i-back', 'Back'], ['forward', 'i-fwd', 'Forward'], '|', ['importFile', 'i-import', 'Import'], ['simSearch', 'i-search', 'Search DB'], ['@workflows', 'i-flow', 'Workflows'], '|',
-      ['@align', 'i-align', 'Align/Assemble'], ['tree', 'i-tree', 'Tree'], ['@primers', 'i-primer', 'Primers'], ['@cloning', 'i-clone', 'Cloning'], ['dotPlot', 'i-dotplot', 'Dot Plot'], '|', ['backup', 'i-backup', 'Back Up'], ['shortcuts', 'i-help', 'Help']];
+      ['@align', 'i-align', 'Align/Assemble'], ['tree', 'i-tree', 'Tree'], ['@primers', 'i-primer', 'Primers'], ['@cloning', 'i-clone', 'Cloning'], ['dotPlot', 'i-dotplot', 'Dot Plot'], '|', ['@online', 'i-online', 'Online'], '|', ['backup', 'i-backup', 'Back Up'], ['shortcuts', 'i-help', 'Help']];
     const tb = $('#toolbar'); tb.innerHTML = '';
     for (const t of T) {
       if (t === '|') { tb.insertAdjacentHTML('beforeend', '<div class="tb-sep"></div>'); continue; }
@@ -167,6 +168,7 @@ const App = (() => {
     '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
     '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }],
     '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
+    '@online': () => [{ cmd: 'blastSearch' }, '-', { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'pdbLookup' }],
     '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }],
   };
   function refreshToolbar() { $$('#toolbar [data-cmd]').forEach(b => { const c = cmds[b.dataset.cmd]; if (c) b.disabled = c.enabled ? !c.enabled() : false; }); }
@@ -294,8 +296,8 @@ const App = (() => {
     { k: 'code', l: 'Genetic Code', w: 150, v: d => d.geneticCode || 1, r: d => (d.molType === 'Protein' || d.type === 'tree' || d.type === 'gel' || d.type === 'dotplot' ? '–' : Bio.codeName(d.geneticCode)) },
     { k: 'kind', l: 'Document Type', w: 110, v: d => kindName(d), r: d => esc(kindName(d)) },
   ];
-  function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type === 'profile' ? 'Profile matches' : d.type; }
-  function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot', profile: 'd-msa' }[d.type] || 'd-linear'; }
+  function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type === 'profile' ? 'Profile matches' : d.type === 'blast' ? 'BLAST results' : d.type; }
+  function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot', profile: 'd-msa', blast: 'd-search' }[d.type] || 'd-linear'; }
   const DEFAULT_COLS = ['icon', 'name', 'description', 'length', 'gc', 'nseq', 'modified', 'kind'];
   const visibleCols = () => { const on = new Set(S.cols || DEFAULT_COLS); return COLS.filter(c => on.has(c.k) || c.k === 'icon'); };
   function columnMenu(ev) {
@@ -385,6 +387,7 @@ const App = (() => {
     }
     if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
     if (d.type === 'profile') return ['Matches', 'Profile', 'Info'];
+    if (d.type === 'blast') return ['Hits', 'Info'];
     if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Similarity', ...(d.molType === 'Protein' ? [] : ['Selection']), 'Lengths Graph', 'Distances', 'Text View', 'Info'];
     if (d.type === 'list') return ['Sequence View', 'Lengths Graph', 'Text View', 'Info'];
     if (d.type === 'tree') return ['Tree View', 'Text View', 'Info'];
@@ -752,6 +755,40 @@ const App = (() => {
         ${cell.map(c => `<tr><td>${esc(rows[c.i].name)} vs ${esc(rows[c.j].name)}</td><td class="num">${c.k.dN != null ? c.k.dN.toFixed(4) : '–'}</td><td class="num">${c.k.dS != null ? c.k.dS.toFixed(4) : '–'}</td><td class="num" style="color:${colour(c.k.omega)}">${c.k.omega != null ? c.k.omega.toFixed(3) : '–'}</td><td class="num">${c.k.S.toFixed(1)}</td><td class="num">${c.k.N.toFixed(1)}</td><td>${esc(c.k.verdict)}</td></tr>`).join('') || '<tr><td colspan="7" class="note">Needs at least two sequences.</td></tr>'}
         </tbody></table></div>
         ${d.rows.length > 12 ? '<p class="note">Showing the first twelve sequences.</p>' : ''}`;
+    },
+    'Hits': (d, pane) => {
+      if (d.type !== 'blast') return VIEWS._searchHits(d, pane);
+      let picked = 0;
+      const draw = () => {
+        const h = d.hits[picked];
+        $('#blAln', pane).innerHTML = h && h.querySeq
+          ? `<div class="section-h">${esc(h.id)} ${esc(h.description.slice(0, 72))}</div>
+             <dl class="info-grid" style="margin-bottom:10px">
+               <dt>Score</dt><dd>${h.score != null ? h.score + ' bits' : '—'} · E value ${h.evalue != null ? Number(h.evalue).toExponential(1) : '—'}</dd>
+               <dt>Identity</dt><dd>${h.identity != null ? (h.identity * 100).toFixed(1) + '%' : '—'} over ${h.alignLength ? fmt(h.alignLength) : '?'} positions${h.gaps ? `, ${h.gaps} gaps` : ''}</dd>
+               <dt>Query range</dt><dd>${h.queryFrom != null ? `${fmt(h.queryFrom)}–${fmt(h.queryTo)}` : '—'}</dd>
+               <dt>Subject range</dt><dd>${h.hitFrom != null ? `${fmt(h.hitFrom)}–${fmt(h.hitTo)}` : '—'}${h.strand ? ` (${esc(h.strand)})` : ''}</dd>
+             </dl><pre class="textview">${esc(pairBlocks(h))}</pre>`
+          : '<p class="note">Pick a hit to see its alignment.</p>';
+        $$('#blTable tr', pane).forEach((tr, i) => tr.classList.toggle('sel', i === picked));
+      };
+      pane.innerHTML = `<div class="grid-tools"><span class="note">${esc(d.description)}</span><span style="flex:1"></span>
+          <button class="btn" type="button" id="blImport">Import the picked subject</button>
+          <button class="btn" type="button" id="blReport">Plain report</button></div>
+        ${d.hits.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Accession</th><th>Description</th><th>Organism</th><th>Score</th><th>E value</th><th>Identity</th><th>Length</th></tr></thead><tbody id="blTable">
+          ${d.hits.map((h, i) => `<tr data-i="${i}"><td>${esc(h.id)}</td><td title="${esc(h.description)}">${esc(h.description.length > 58 ? h.description.slice(0, 57) + '…' : h.description)}</td><td><i>${esc(h.organism)}</i></td><td class="num">${h.score ?? '—'}</td><td class="num">${h.evalue != null ? Number(h.evalue).toExponential(1) : '—'}</td><td class="num">${h.identity != null ? (h.identity * 100).toFixed(1) + '%' : '—'}</td><td class="num">${h.length ? fmt(h.length) : '—'}</td></tr>`).join('')}
+        </tbody></table></div><div id="blAln" style="margin-top:14px"></div>`
+          : `<p class="note">BLAST returned no structured hits. The plain report is below.</p><pre class="textview">${esc((d.report || '').slice(0, 120000))}</pre>`}`;
+        if (d.hits.length) {
+          $('#blTable', pane).addEventListener('click', e => { const tr = e.target.closest('tr[data-i]'); if (tr) { picked = +tr.dataset.i; draw(); } });
+          draw();
+        }
+        $('#blReport', pane).onclick = () => App.showText(`BLAST report — ${d.name}`, d.report || '(no plain report was returned)', 'blast_report.txt');
+        $('#blImport', pane).onclick = () => {
+          const h = d.hits[picked];
+          if (!h || !h.id) return toast('Pick a hit first.', true);
+          App.importBlastHit(d, h);
+        };
     },
     'Matches': (d, pane) => {
       pane.innerHTML = `<div class="section-h">${esc(d.description)}</div>
@@ -1176,11 +1213,23 @@ const App = (() => {
       pane.innerHTML = `<div class="section-h">${esc(d.name)}</div><p class="note">${d.enzymes ? 'Enzymes: ' + esc(d.enzymes.join(', ')) + '. ' : ''}1% agarose, log-linear migration. Hover a band for its size.</p><div style="overflow-x:auto">${Views.gelSVG(d.lanes)}</div>
       <div class="section-h">Fragments</div><div style="overflow-x:auto"><table class="grid"><thead><tr><th>Lane</th><th>Fragments (bp)</th></tr></thead><tbody>${d.lanes.map(l => `<tr><td>${esc(l.name)}</td><td>${l.sizes.slice().sort((a, b) => b - a).map(fmt).join(', ')}</td></tr>`).join('')}</tbody></table></div>`;
     },
-    'Hits': (d, pane) => {
+    _searchHits: (d, pane) => {
       pane.innerHTML = `<div class="section-h">${esc(d.description)}</div><div style="overflow-x:auto"><table class="grid"><thead><tr><th>Target</th><th>Score</th><th>% Identity</th><th>Alignment length</th><th>Query coverage</th><th>Strand</th><th>Target range</th></tr></thead><tbody>${d.hits.map((h, i) => `<tr data-i="${i}"><td>${esc(h.name)}</td><td class="num">${fmt(Math.round(h.score))}</td><td class="num">${(h.identity * 100).toFixed(1)}%</td><td class="num">${fmt(h.alignLength)}</td><td class="num">${(h.coverage * 100).toFixed(0)}%</td><td>${h.strand > 0 ? 'Plus/Plus' : 'Plus/Minus'}</td><td>${fmt(h.tStart + 1)}–${fmt(h.tEnd)}</td></tr>`).join('') || '<tr><td colspan="7">No hits found.</td></tr>'}</tbody></table></div><p class="note">Double-click a hit to open the target with the matching region selected.</p><div class="section-h">Alignment of best hit</div><pre class="textview">${d.hits[0] ? esc(prettyPair(d.hits[0])) : '–'}</pre>`;
       pane.addEventListener('dblclick', e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const h = d.hits[+tr.dataset.i]; const t = Store.doc(h.docId); if (!t) return toast('That document no longer exists', true); S.folderId = t.folderId; select([t.id]); setTimeout(() => { if (viewer) { const r = viewer.m.rows[h.rowIndex || 0]; const cm = viewer.colMap(r); viewer.selectRange(h.rowIndex || 0, cm[h.tStart], (cm[h.tEnd - 1] ?? cm[h.tStart]) + 1); } }, 60); renderTree(); });
     },
   };
+  function pairBlocks(h) {
+    const q = h.querySeq || '', m = h.midline || '', s2 = h.hitSeq || '';
+    let o = '', qn = h.queryFrom || 1, sn = h.hitFrom || 1;
+    for (let i = 0; i < q.length; i += 60) {
+      const qa = q.slice(i, i + 60), sa = s2.slice(i, i + 60);
+      o += `Query  ${String(qn).padStart(7)}  ${qa}\n`;
+      o += `                ${m.slice(i, i + 60)}\n`;
+      o += `Sbjct  ${String(sn).padStart(7)}  ${sa}\n\n`;
+      qn += qa.replace(/-/g, '').length; sn += sa.replace(/-/g, '').length;
+    }
+    return o || '(no alignment text in the result)';
+  }
   function prettyPair(h) { let o = ''; for (let i = 0; i < h.alA.length; i += 60) { const a = h.alA.slice(i, i + 60), b = h.alB.slice(i, i + 60); o += 'Query  ' + a + '\n       ' + [...a].map((c, k) => (c === b[k] ? '|' : ' ')).join('') + '\nTarget ' + b + '\n\n'; } return o; }
 
   // ================= annotation dialog =================
@@ -1305,6 +1354,30 @@ const App = (() => {
   const WORKFLOWS = [];
   function runWorkflow(w) { w.run(); }
 
+  // A BLAST subject comes back as an accession; where it is fetched from depends on which
+  // database was searched, since EBI prefixes ids with the database they came from.
+  async function importBlastHit(doc, hit) {
+    const id = String(hit.id || '').replace(/^[A-Za-z_]+:/, '').trim();
+    if (!id) { toast('That hit carries no accession to fetch.', true); return; }
+    const protein = /uniprot|swissprot|trembl|pan_proteomes|^sp$|^tr$/i.test(doc.database || '');
+    await busy(`Fetching ${id}`, async () => {
+      try {
+        if (protein) {
+          const e = await Online.uniprotEntry(id);
+          if (!e.sequence) throw new Error(`UniProt has no sequence for ${id}.`);
+          Store.checkpoint('Import BLAST hit');
+          addDocs([{ type: 'sequence', name: e.id || e.accession, seq: e.sequence, molType: 'Protein', topology: 'linear', annotations: e.features, organism: e.organism, description: `${e.name} · UniProt ${e.accession}`, notes: e.function, pdb: e.pdb.slice(0, 40) }]);
+        } else {
+          const text = await Online.ncbiFetch([id], 'nuccore');
+          importText(text, id);
+        }
+      } catch (err) {
+        if (err && err.offline) toast(err.message, true);
+        else toast(`${id}: ${err.message}`, true);
+      }
+    });
+  }
+
   async function init() {
     setTheme(S.theme); Views.refreshColors();
     buildMenubar(); buildToolbar(); bindTree(); bindTable(); bindViewerChrome(); bindSplitters(); bindKeys();
@@ -1322,7 +1395,7 @@ const App = (() => {
   }
 
   return {
-    $, $$, S, F, cmds, cmd, run, toast, status, busy, dialog, confirmDlg, showText, copyText, download, contextMenu, selDocs, curDoc, curSeqDoc, seqRecords, select, openFolder, afterChange, addDocs,
+    $, $$, S, F, cmds, cmd, run, toast, status, busy, dialog, confirmDlg, showText, copyText, download, contextMenu, importBlastHit, selDocs, curDoc, curSeqDoc, seqRecords, select, openFolder, afterChange, addDocs,
     targetFolder, renderTree, renderTable, renderViewer, refreshToolbar, editAnnotationDlg, editSequence, importText, importFiles, restoreFrom, goHistory, setTheme, savePrefs, pasteDocs, renameDocInline, renameFolderInline, deleteFolder,
     get viewer() { return viewer; }, get mapView() { return mapView; }, WORKFLOWS, runWorkflow, embedded, kindName, typeKey, tabsFor, init, DEFAULT_VIEW, DEFAULT_ALIGN,
   };

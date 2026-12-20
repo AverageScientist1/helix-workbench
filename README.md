@@ -28,12 +28,14 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 | Auto-annotation | Scans both strands for 24 standard cloning elements — promoters, operators, ribosome binding sites, purification and epitope tags, protease sites, recombinase sites, sequencing primer sites |
 | Genetic codes | Twelve NCBI translation tables (standard, bacterial, several mitochondrial and nuclear variants), stored per document and used by translation, ORF finding and codon usage |
 | Reports | A standalone HTML report of any document — its properties, annotations, unique cutters, protein properties or alignment makeup — styled for the page and for print |
+| Online databases | BLAST through the EBI Job Dispatcher, which runs NCBI BLAST; fetch any accession from NCBI Entrez; search Entrez and UniProt and import what you pick; UniProt entries arrive with their annotated features and their list of PDB structures; structure metadata from the RCSB PDB. Results open inside the app, not in a browser tab |
 | Appearance | Light, dark, or follow-system theme (button in the top-right, **View → Theme**, or Ctrl+Shift+L) |
 
 ## Files
 
 - `index.html` – layout and icons
 - `js/examples.js` – the example project's reference sequences
+- `js/online.js` – the public database services
 - `app.css` – styles and light/dark colour tokens
 - `js/bio.js` – sequence algorithms (parsers, alignment, trees, enzymes, primers)
 - `js/store.js` – IndexedDB storage, undo, example data
@@ -57,6 +59,19 @@ Nucleotide database:
 | Sanger reads and the chromatogram | simulated from that construct, and labelled as simulated. |
 | 16S rRNA genes | seven RefSeq targeted-loci records — *Escherichia coli*, *Pseudomonas aeruginosa*, *Bacillus subtilis*, *Bacillus cereus*, *Staphylococcus aureus*, *Enterococcus casseliflavus* and the archaeon *Archaeoglobus fulgidus*, which roots the tree. |
 
+## Online tools and where they work
+
+Only services that send CORS headers can be called from a browser. NCBI's own BLAST CGI
+sends none, so sequence searching goes through the **EBI Job Dispatcher**, which runs the
+same NCBI BLAST binaries and does. EBI asks every caller for a contact address so they can
+reach you about heavy use; the app asks you for one, sends it to EBI with the job, and
+keeps it in your browser.
+
+**These tools need a page that is allowed to call other sites.** Open `index.html`
+yourself, or serve it from your own machine, and they work. Inside a sandboxed frame — a
+shared artifact link, for instance — the browser blocks the request before it leaves, and
+the app says so rather than failing silently. Everything else works offline either way.
+
 ## Limits
 
 - Alignments are center-star (not iterative refinement); multiple alignment is capped at 9,000 residues per sequence.
@@ -66,5 +81,6 @@ Nucleotide database:
 - Free-energy folding is simplified against full Turner 2004: no tetraloop bonuses, dangling ends or coaxial stacking, and wobble stacks use one averaged value. Treat the kcal/mol as an estimate. It is capped at 420 bases; maximum pairing goes to 700.
 - Chou–Fasman is a propensity method from the 1970s; treat its output as a first sketch, not a structure.
 - dN/dS assumes the alignment is in frame from its first column; run Codon Align first if it is not.
+- BLAST runs on a shared public service under a fair-use policy. Heavy or automated use will be throttled at EBI's end, and the app reports what EBI says.
 - The instability index is not computed — it needs a dipeptide table that is not bundled.
 - Similarity search is a local k-mer-seeded Smith–Waterman over the documents in this browser, not a remote database search.
