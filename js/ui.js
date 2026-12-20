@@ -131,7 +131,7 @@ const App = (() => {
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
     Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
-      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
+      { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }] }, '-', { cmd: 'simSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'tidyAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
     Sequence: [{ cmd: 'newSequence' }, '-', { cmd: 'extractRegion' }, { cmd: 'revcomp' }, { cmd: 'translate' }, { cmd: 'backTranslate' }, '-', { cmd: 'toggleCircular' }, { cmd: 'convertRNA' }, { cmd: 'setCode' }, '-', { cmd: 'setReadDir' }, { cmd: 'trimQuality' }, { cmd: 'removeDupReads' }, '-', { cmd: 'groupList' }, { cmd: 'extractList' }],
     'Annotate & Predict': [{ cmd: 'addAnnotation' }, { cmd: 'editAnnotation' }, { cmd: 'deleteAnnotation' }, '-', { cmd: 'findORFs' }, { cmd: 'findMotif' }, { cmd: 'findSites' }, { cmd: 'detectFeatures' }, '-', { cmd: 'transferAnnotations' }, { cmd: 'clearAnnotations' }],
@@ -365,7 +365,7 @@ const App = (() => {
     if (d.type === 'sequence') {
       const trace = d.trace ? ['Chromatogram'] : [];
       if (d.molType === 'Protein') return [...trace, 'Sequence View', 'Annotations', 'Properties', 'Structure', 'Composition', 'Text View', 'Info'];
-      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Linear Map', 'Annotations', 'Restriction Sites', 'Fold', 'Composition', 'Text View', 'Info'];
+      return [...trace, ...(d.topology === 'circular' ? ['Map'] : []), 'Sequence View', 'Linear Map', 'Annotations', 'Restriction Sites', 'Fold', 'Repeats', 'Composition', 'Text View', 'Info'];
     }
     if (d.type === 'dotplot') return ['Dot Plot', 'Info'];
     if (d.type === 'alignment') return [d.subtype === 'contig' ? 'Contig View' : 'Alignment View', ...(d.subtype === 'contig' ? ['Variants'] : []), 'Annotations', 'Sequence Logo', 'Similarity', ...(d.molType === 'Protein' ? [] : ['Selection']), 'Lengths Graph', 'Distances', 'Text View', 'Info'];
@@ -465,8 +465,50 @@ const App = (() => {
   }
   // inline sequence editing
   let lastEditTs = 0;
+  // Hand-editing an alignment means moving gaps, never bases: a gap goes in at the caret or
+  // comes out from under it, and the column count follows the longest row.
+  function alignmentGap(d, rows, col, insert) {
+    let changed = 0;
+    for (const r of rows) {
+      const k = col - r.start;
+      if (insert) {
+        if (k <= 0) { r.start++; changed++; }
+        else if (k < r.seq.length) { r.seq = r.seq.slice(0, k) + '-' + r.seq.slice(k); changed++; }
+      } else if (k < 0) {
+        if (r.start > 0) { r.start--; changed++; }
+      } else if (k < r.seq.length && r.seq[k] === '-') {
+        r.seq = r.seq.slice(0, k) + r.seq.slice(k + 1); changed++;
+      }
+      delete r._cm; delete r._lanes;
+    }
+    d.ncols = Math.max(1, ...d.rows.map(r => r.start + r.seq.length));
+    return changed;
+  }
+  function alignmentKey(e, d) {
+    const v = viewer, sel = v.sel;
+    const col = v.caret ?? (sel ? sel.c0 : null);
+    if (col == null) return false;
+    const rows = sel && sel.r0 >= 0 ? d.rows.slice(sel.r0, sel.r1 + 1) : [];
+    if (!rows.length) { status('Click a sequence row first — gap edits apply to the rows you select.'); return true; }
+    let moved = 0, caret = col;
+    if (e.key === ' ' || e.key === '-') { moved = alignmentGap(d, rows, col, true); caret = col + 1; }
+    else if (e.key === 'Backspace') { moved = alignmentGap(d, rows, col - 1, false); caret = Math.max(0, col - 1); }
+    else if (e.key === 'Delete') { moved = alignmentGap(d, rows, col, false); }
+    else return false;
+    e.preventDefault();
+    if (!moved) { status(e.key === ' ' || e.key === '-' ? 'Nothing to pad there.' : 'That column holds a residue, not a gap — only gaps can be removed.'); return true; }
+    if (Date.now() - lastEditTs > 1500) Store.checkpoint('Edit alignment'); lastEditTs = Date.now();
+    Store.touch(d); Store.commit('edit');
+    v.invalidate(); v.setDoc(d, true);
+    v.caret = caret; v.sel = { r0: sel.r0, r1: sel.r1, c0: caret, c1: caret };
+    v.afterSel(); renderTable(); renderOptions(d, currentTab);
+    return true;
+  }
   function viewerKey(e) {
     const d = curDoc();
+    if (S.view.editing && d && d.type === 'alignment' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (alignmentKey(e, d)) return;
+    }
     if (!S.view.editing || !d || d.type !== 'sequence' || e.ctrlKey || e.metaKey || e.altKey) {
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { if (!viewer.wrap) { viewer.sc.scrollLeft += (e.key === 'ArrowRight' ? 1 : -1) * 120; e.preventDefault(); } }
       return;
@@ -517,7 +559,7 @@ const App = (() => {
     const seq = d.type === 'sequence';
     const B = (cmd, label, extra = '') => { const c = cmds[cmd]; const en = !c?.enabled || c.enabled(); return `<button class="vt-btn${extra}" type="button" data-cmd="${cmd}" ${en ? '' : 'disabled'} title="${esc(c?.label || label)}${c?.key ? ' (' + c.key + ')' : ''}">${label}</button>`; };
     vt.innerHTML = B('extractRegion', 'Extract') + B('revcomp', 'R.C.') + B('translate', 'Translate') + B('addAnnotation', '<span class="dot" style="background:var(--ann-cds)"></span>Add Annotation') +
-      (seq ? B('toggleEdit', '✎ Allow Editing', S.view.editing ? ' on' : '') : '') + `<button class="vt-btn" type="button" data-drop="annot" data-menu-anchor="1">Annotate &amp; Predict ▾</button>` + B('find', 'Find') +
+      ((seq || d.type === 'alignment') ? B('toggleEdit', '✎ Allow Editing', S.view.editing ? ' on' : '') : '') + `<button class="vt-btn" type="button" data-drop="annot" data-menu-anchor="1">Annotate &amp; Predict ▾</button>` + B('find', 'Find') +
       '<span class="vt-sep"></span>' + B('save', 'Save') +
       `<span class="vt-right"><button class="vt-btn" type="button" data-cmd="zoomOut" title="Zoom out (Ctrl −)">−</button><span class="zoom-pct" id="zoomPct">${viewer ? viewer.zoomPct() : ''}%</span><button class="vt-btn" type="button" data-cmd="zoomIn" title="Zoom in (Ctrl +)">+</button><button class="vt-btn" type="button" data-cmd="zoomFit" title="Zoom to fit (Ctrl 0)">Fit</button><button class="vt-btn" type="button" data-cmd="zoomBases" title="Zoom to bases">Bases</button><button class="vt-btn" type="button" data-cmd="toggleOptions" title="Show/hide options panel">⚙</button></span>`;
   }
@@ -648,6 +690,54 @@ const App = (() => {
         </tbody></table></div>
         ${d.rows.length > 12 ? '<p class="note">Showing the first twelve sequences.</p>' : ''}`;
     },
+    'Repeats': (d, pane) => {
+      const seq = Bio.ungap(d.seq);
+      let opts = { minUnit: 2, maxUnit: 40, minTotal: 16, minArm: 10, maxSpacer: 100, dispersedWord: 24 };
+      const draw = () => {
+        const r = Bio.findRepeats(seq, opts);
+        const row = (cells) => `<tr>${cells.map(c => `<td${typeof c === 'number' ? ' class="num"' : ''}>${typeof c === 'number' ? fmt(c) : c}</td>`).join('')}</tr>`;
+        const mono = t => `<span style="font-family:var(--font-mono)">${esc(t)}</span>`;
+        const tile = (k, v, sub) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+        $('#rpOut', pane).innerHTML = `<div class="stat-row">
+            ${tile('Tandem arrays', fmt(r.tandem.length), 'can slip during replication')}
+            ${tile('Inverted pairs', fmt(r.inverted.length), 'can fold into a hairpin')}
+            ${tile('Dispersed copies', fmt(r.dispersed.length), 'make assembly ambiguous')}
+          </div>
+          <div class="section-h">Tandem arrays</div>
+          <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Position</th><th>Unit</th><th>Unit length</th><th>Copies</th><th>Total span</th></tr></thead><tbody>
+            ${r.tandem.map(x => row([`${fmt(x.start + 1)}–${fmt(x.end)}`, mono(x.unit.length > 30 ? x.unit.slice(0, 29) + '…' : x.unit), x.unitLength, Math.round(x.copies * 10) / 10, x.end - x.start])).join('') || '<tr><td colspan="5" class="note">None at these settings.</td></tr>'}
+          </tbody></table></div>
+          <div class="section-h">Inverted pairs</div>
+          <div style="overflow-x:auto"><table class="grid"><thead><tr><th>Position</th><th>Arm</th><th>Arm length</th><th>Spacer</th></tr></thead><tbody>
+            ${r.inverted.map(x => row([`${fmt(x.start + 1)}–${fmt(x.end)}`, mono(x.arm.length > 30 ? x.arm.slice(0, 29) + '…' : x.arm), x.armLength, x.spacer])).join('') || '<tr><td colspan="4" class="note">None at these settings.</td></tr>'}
+          </tbody></table></div>
+          <div class="section-h">Dispersed copies</div>
+          <div style="overflow-x:auto"><table class="grid"><thead><tr><th>First copy</th><th>Second copy</th><th>Length</th><th>Apart</th></tr></thead><tbody>
+            ${r.dispersed.map(x => row([`${fmt(x.start + 1)}–${fmt(x.end)}`, `${fmt(x.copyStart + 1)}–${fmt(x.copyEnd)}`, x.length, x.copyStart - x.start])).join('') || '<tr><td colspan="4" class="note">None at these settings.</td></tr>'}
+          </tbody></table></div>
+          <div class="grid-tools" style="margin-top:14px"><button class="btn" type="button" id="rpAnn">Annotate all</button></div>`;
+        $('#rpAnn', pane).onclick = () => {
+          Store.checkpoint('Annotate repeats');
+          d.annotations = (d.annotations || []).filter(a => a.type !== 'repeat_region');
+          r.tandem.forEach(x => d.annotations.push({ name: `(${x.unit.length > 12 ? x.unit.slice(0, 11) + '…' : x.unit})×${Math.round(x.copies * 10) / 10}`, type: 'repeat_region', start: x.start, end: x.end, strand: 0, color: '#9a7bf0' }));
+          r.inverted.forEach(x => d.annotations.push({ name: `inverted ${x.armLength} bp`, type: 'repeat_region', start: x.start, end: x.end, strand: 0, color: '#4fb0bf' }));
+          r.dispersed.forEach((x, i) => { d.annotations.push({ name: `repeat ${i + 1}a`, type: 'repeat_region', start: x.start, end: x.end, strand: 0, color: '#ef9a4c' }); d.annotations.push({ name: `repeat ${i + 1}b`, type: 'repeat_region', start: x.copyStart, end: x.copyEnd, strand: 0, color: '#ef9a4c' }); });
+          Store.touch(d); Store.commit(); App.viewer?.invalidate(); App.renderTable();
+          toast(`Annotated ${r.tandem.length + r.inverted.length + r.dispersed.length * 2} repeat features`);
+        };
+      };
+      pane.innerHTML = `<div class="grid-tools">
+          <label class="fld check"><span>Shortest tandem span</span><input type="number" id="rpTotal" value="16" min="6" style="width:80px"></label>
+          <label class="fld check"><span>Shortest inverted arm</span><input type="number" id="rpArm" value="10" min="6" style="width:80px"></label>
+          <label class="fld check"><span>Dispersed word</span><input type="number" id="rpWord" value="24" min="12" style="width:80px"></label>
+          <button class="btn" type="button" id="rpGo">Search</button>
+        </div><div id="rpOut"></div>`;
+      $('#rpGo', pane).onclick = () => {
+        opts = { ...opts, minTotal: +$('#rpTotal', pane).value || 16, minArm: +$('#rpArm', pane).value || 10, dispersedWord: +$('#rpWord', pane).value || 24 };
+        draw();
+      };
+      draw();
+    },
     'Fold': (d, pane) => {
       const seq = Bio.ungap(d.seq), L = seq.length;
       const sel = App.viewer?.selectionInfo?.();
@@ -656,8 +746,9 @@ const App = (() => {
       const draw = () => {
         const a = Math.max(0, Math.min(L - 6, (+$('#fdFrom', pane).value || 1) - 1));
         const b = Math.max(a + 6, Math.min(L, +$('#fdTo', pane).value || L));
+        const method = $('#fdMethod', pane).value;
         let fold;
-        try { fold = Bio.foldNucleic(seq.slice(a, b), { minLoop: +$('#fdLoop', pane).value }); }
+        try { fold = method === 'energy' ? Bio.foldEnergy(seq.slice(a, b)) : Bio.foldNucleic(seq.slice(a, b), { minLoop: +$('#fdLoop', pane).value }); }
         catch (e) { $('#fdOut', pane).innerHTML = `<p class="note" style="color:var(--bad)">${esc(e.message)}</p>`; return; }
         const tile = (k, v, s) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
         const longest = fold.hairpins.slice().sort((x, y) => (y.end - y.start) - (x.end - x.start))[0];
@@ -665,7 +756,9 @@ const App = (() => {
             ${tile('Region', `${fmt(a + 1)}–${fmt(b)}`, `${fmt(b - a)} bases`)}
             ${tile('Base pairs', fmt(fold.pairCount), `${Math.round(fold.paired * 100)}% of bases paired`)}
             ${tile('Hairpins', fmt(fold.hairpins.length), longest ? `longest stem closes at ${fmt(a + longest.start + 1)}` : 'none')}
-            ${tile('Pairing score', fmt(fold.score), 'G·C 3, A·U 2, G·U 1')}
+            ${fold.method === 'energy'
+              ? tile('Free energy', fold.energy.toFixed(1), 'kcal/mol at 37 °C')
+              : tile('Pairing score', fmt(fold.score), 'G·C 3, A·U 2, G·U 1')}
           </div>
           <div style="overflow-x:auto">${Views.arcSVG(fold, { width: Math.max(520, Math.min(1200, pane.clientWidth - 40)) })}</div>
           <div class="section-h">Dot-bracket</div><div class="dotbracket">${esc(fold.dotBracket)}</div>`;
@@ -673,12 +766,22 @@ const App = (() => {
       pane.innerHTML = `<div class="grid-tools">
           <label class="fld check"><span>From</span><input type="number" id="fdFrom" value="${from + 1}" min="1" max="${L}" style="width:92px"></label>
           <label class="fld check"><span>To</span><input type="number" id="fdTo" value="${to}" min="1" max="${L}" style="width:92px"></label>
+          <label class="fld check"><span>Method</span><select id="fdMethod"><option value="energy" selected>Free energy (≤ 420 nt)</option><option value="pairs">Maximum pairing (≤ 700 nt)</option></select></label>
           <label class="fld check"><span>Minimum loop</span><select id="fdLoop">${[3, 4, 5].map(v => `<option ${v === 3 ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
           <button class="btn primary" type="button" id="fdGo">Fold</button>
-          <span class="note">Maximum weighted pairing, not a free-energy minimum — read it as where the strand could fold back on itself.</span>
+          <span class="note" id="fdNote"></span>
         </div><div id="fdOut"></div>`;
+      const note = () => {
+        const energy = $('#fdMethod', pane).value === 'energy';
+        $('#fdLoop', pane).closest('label').hidden = energy;
+        $('#fdNote', pane).textContent = energy
+          ? 'Nearest-neighbour model: stacking, loop initiation, asymmetry and terminal penalties. Simplified against full Turner parameters, so treat the kcal/mol as an estimate.'
+          : 'Maximum weighted pairing, not a free-energy minimum — read it as where the strand could fold back on itself.';
+      };
+      $('#fdMethod', pane).onchange = () => { note(); draw(); };
       $('#fdGo', pane).onclick = draw;
-      if (to - from <= 500) draw(); else $('#fdOut', pane).innerHTML = '<p class="note">Narrow the region and press Fold.</p>';
+      note();
+      if (to - from <= 420) draw(); else $('#fdOut', pane).innerHTML = '<p class="note">Narrow the region and press Fold.</p>';
     },
     'Structure': (d, pane) => {
       const cf = Bio.chouFasman(d.seq), n = cf.length;

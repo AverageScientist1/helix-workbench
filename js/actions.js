@@ -159,7 +159,17 @@
   cmd('zoomFit', 'Zoom to Fit', () => V().zoomFit(), { key: 'Ctrl+0', enabled: () => !!V() });
   cmd('zoomBases', 'Zoom to Bases', () => V().zoomBases(), { enabled: () => !!V() });
   cmd('toggleWrap', 'Wrap Sequence', () => { S.view.wrap = !S.view.wrap; App.savePrefs(); V().fitted = false; V().resize(true); App.renderViewer(true); }, { checked: () => S.view.wrap, enabled: () => V()?.m.kind === 'single' });
-  cmd('toggleEdit', 'Allow Editing', () => { S.view.editing = !S.view.editing; const v = V(); if (S.view.editing && v) { v.caret = v.sel ? v.sel.c0 : 0; v.sc.focus(); toast('Editing on: type bases to insert at the caret, Backspace/Delete to remove. Ctrl+Z undoes.'); } App.renderViewer(true); v?.draw(); }, { checked: () => S.view.editing, enabled: () => !!curSeqDoc() && !!V() });
+  cmd('toggleEdit', 'Allow Editing', () => {
+    S.view.editing = !S.view.editing;
+    const v = V(), d = curDoc();
+    if (S.view.editing && v) {
+      v.caret = v.sel ? v.sel.c0 : 0; v.sc.focus();
+      toast(d && d.type === 'alignment'
+        ? 'Editing on: select rows, then Space pads a gap at the caret and Backspace or Delete takes one out. Ctrl+Z undoes.'
+        : 'Editing on: type bases to insert at the caret, Backspace or Delete to remove. Ctrl+Z undoes.');
+    }
+    App.renderViewer(true); v?.draw();
+  }, { checked: () => S.view.editing, enabled: () => !!V() && (!!curSeqDoc() || curDoc()?.type === 'alignment') });
   cmd('back', 'Back', () => App.goHistory(-1), { key: 'Alt+←', enabled: () => S.hpos > 0 });
   cmd('forward', 'Forward', () => App.goHistory(1), { key: 'Alt+→', enabled: () => S.hpos < S.history.length - 1 });
 
@@ -719,6 +729,27 @@
       }) }],
     });
   }, { enabled: () => seqRecords().filter(r => r.molType !== 'Protein').length >= 2 });
+
+  cmd('tidyAlignment', 'Remove Empty Columns', () => {
+    const a = alnDoc();
+    const padded = a.rows.map(r => ('-'.repeat(r.start || 0) + r.seq).padEnd(a.ncols, '-'));
+    const keep = [];
+    for (let c = 0; c < a.ncols; c++) if (padded.some(p => p[c] !== '-' && p[c] !== ' ')) keep.push(c);
+    const dropped = a.ncols - keep.length;
+    if (!dropped) return toast('Every column holds at least one residue.');
+    Store.checkpoint('Remove empty columns');
+    a.rows.forEach((r, i) => {
+      const compact = keep.map(c => padded[i][c]).join('');
+      const first = compact.search(/[^-]/);
+      r.start = first < 0 ? 0 : first;
+      r.seq = first < 0 ? '' : compact.slice(first).replace(/-+$/, '');
+      delete r._cm; delete r._lanes;
+    });
+    a.ncols = keep.length;
+    Store.touch(a); Store.commit();
+    V()?.invalidate(); App.renderViewer(true); App.renderTable();
+    toast(`Removed ${fmt(dropped)} all-gap column${dropped === 1 ? '' : 's'}`);
+  }, { enabled: () => !!alnDoc() });
 
   // ============ Help ============
   cmd('shortcuts', 'Keyboard Shortcuts', () => dialog({ title: 'Keyboard Shortcuts', wide: true, body: `<div class="shortcut-grid">${[

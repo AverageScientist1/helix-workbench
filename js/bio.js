@@ -1498,6 +1498,221 @@ const Bio = (() => {
     return { positions, series, window: win, step, refIndex };
   }
 
-  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, chouFasman, codonAlign, bestCodingFrame, kaKs, slidingIdentity, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
+  // ---------- free-energy folding ----------
+  // A Zuker recursion over a nearest-neighbour energy model: helix stacking, hairpin, bulge
+  // and internal loop initiation, a Ninio asymmetry term, terminal AU/GU penalties and a
+  // linear multibranch cost. Simplified against full Turner 2004 — no tetraloop bonuses,
+  // dangling ends or coaxial stacking, and wobble stacks use one averaged value — so the
+  // shape is sound and the printed kcal/mol is an estimate, not a measurement.
+  const STACK = {};
+  (() => {
+    const base = [
+      ['AU', 'AU', -0.93], ['AU', 'UA', -1.10], ['UA', 'AU', -1.33], ['CG', 'UA', -2.08],
+      ['CG', 'AU', -2.11], ['GC', 'UA', -2.24], ['GC', 'AU', -2.35], ['CG', 'GC', -2.36],
+      ['GC', 'GC', -3.26], ['GC', 'CG', -3.42],
+    ];
+    const put = (o, i, v) => { (STACK[o] = STACK[o] || {})[i] = v; };
+    for (const [o, i, v] of base) { put(o, i, v); put(i[1] + i[0], o[1] + o[0], v); }
+  })();
+  const WOBBLE_STACK = -0.5;
+  const RT37 = 0.6163, LOOP_SCALE = 1.75 * RT37;
+  const HAIRPIN_INIT = [NaN, NaN, NaN, 5.4, 5.6, 5.7, 5.4, 6.0, 5.5, 6.4];
+  const BULGE_INIT = [NaN, 3.8, 2.8, 3.2, 3.6, 4.0, 4.4];
+  const INTERNAL_INIT = [NaN, NaN, NaN, NaN, 1.7, 1.8, 2.0, 2.2, 2.3, 2.4, 2.5];
+  const extrapolate = (table, n) => { const last = table.length - 1; return n <= last ? table[n] : table[last] + LOOP_SCALE * Math.log(n / last); };
+  const ML_CLOSE = 3.4, ML_BRANCH = 0.4, ML_UNPAIRED = 0.0, TERMINAL_AU = 0.45, MAX_LOOP = 20;
+  const isPair = (a, b) => !!PAIR_WEIGHT[a + b];
+  const isWobble = (a, b) => a + b === 'GU' || a + b === 'UG';
+  const terminalPenalty = (a, b) => (a + b === 'GC' || a + b === 'CG' ? 0 : TERMINAL_AU);
+  function foldEnergy(seq, opt = {}) {
+    const s = ungap(seq).toUpperCase().replace(/T/g, 'U').replace(/[^ACGU]/g, 'N');
+    const n = s.length, limit = opt.maxLength || 420;
+    if (n < 8) throw new Error('Energy folding needs at least eight bases.');
+    if (n > limit) throw new Error(`Free-energy folding is capped at ${limit.toLocaleString()} bases (this region is ${n.toLocaleString()}). Narrow the region, or switch the method to maximum pairing.`);
+    const minLoop = 3, INF = 1e9;
+    const V = new Float64Array(n * n).fill(INF), WM = new Float64Array(n * n).fill(INF);
+    const EPS = 1e-6;
+    const at = (i, j) => i * n + j;
+    const stackEnergy = (i, j, k, l) => {
+      if (isWobble(s[i], s[j]) || isWobble(s[k], s[l])) return WOBBLE_STACK;
+      const row = STACK[s[i] + s[j]];
+      return row && row[s[k] + s[l]] != null ? row[s[k] + s[l]] : -0.5;
+    };
+    const hairpinEnergy = (i, j) => {
+      const size = j - i - 1;
+      if (size < minLoop) return INF;
+      return extrapolate(HAIRPIN_INIT, size) + terminalPenalty(s[i], s[j]);
+    };
+    const loopEnergy = (i, j, k, l) => {
+      const left = k - i - 1, right = j - l - 1;
+      if (left === 0 && right === 0) return stackEnergy(i, j, k, l);
+      if (left === 0 || right === 0) {
+        const size = left + right;
+        let e = extrapolate(BULGE_INIT, size);
+        if (size === 1) e += stackEnergy(i, j, k, l);
+        else e += terminalPenalty(s[i], s[j]) + terminalPenalty(s[l], s[k]);
+        return e;
+      }
+      const size = left + right;
+      return extrapolate(INTERNAL_INIT, Math.max(4, size))
+        + Math.min(3.0, 0.6 * Math.abs(left - right))
+        + terminalPenalty(s[i], s[j]) + terminalPenalty(s[l], s[k]);
+    };
+    for (let span = minLoop + 1; span < n; span++) {
+      for (let i = 0, j = span; j < n; i++, j++) {
+        if (isPair(s[i], s[j])) {
+          let best = hairpinEnergy(i, j);
+          for (let k = i + 1; k <= Math.min(i + MAX_LOOP + 1, j - minLoop - 2); k++) {
+            const maxRight = MAX_LOOP - (k - i - 1);
+            for (let l = Math.max(k + minLoop + 1, j - 1 - maxRight); l < j; l++) {
+              if (V[at(k, l)] >= INF || !isPair(s[k], s[l])) continue;
+              const e = loopEnergy(i, j, k, l) + V[at(k, l)];
+              if (e < best) best = e;
+            }
+          }
+          for (let h = i + 2; h < j - 1; h++) {
+            const a = WM[at(i + 1, h)], b = WM[at(h + 1, j - 1)];
+            if (a >= INF || b >= INF) continue;
+            const e = ML_CLOSE + ML_BRANCH + terminalPenalty(s[i], s[j]) + a + b;
+            if (e < best) best = e;
+          }
+          V[at(i, j)] = best;
+        }
+        let m = INF;
+        if (V[at(i, j)] < INF) m = V[at(i, j)] + ML_BRANCH + terminalPenalty(s[i], s[j]);
+        if (WM[at(i + 1, j)] + ML_UNPAIRED < m) m = WM[at(i + 1, j)] + ML_UNPAIRED;
+        if (j > i && WM[at(i, j - 1)] + ML_UNPAIRED < m) m = WM[at(i, j - 1)] + ML_UNPAIRED;
+        for (let h = i + 1; h < j; h++) { const e = WM[at(i, h)] + WM[at(h + 1, j)]; if (e < m) m = e; }
+        WM[at(i, j)] = m;
+      }
+    }
+    // external loop
+    const W = new Float64Array(n + 1), from = new Int32Array(n + 1).fill(-1);
+    for (let j = 0; j < n; j++) {
+      W[j + 1] = W[j];
+      for (let i = 0; i <= j - minLoop - 1; i++) {
+        if (V[at(i, j)] >= INF) continue;
+        const e = W[i] + V[at(i, j)] + terminalPenalty(s[i], s[j]);
+        if (e < W[j + 1] - EPS) { W[j + 1] = e; from[j + 1] = i; }
+      }
+    }
+    // traceback
+    const pairs = new Int32Array(n).fill(-1);
+    const stack = [];
+    let j = n;
+    while (j > 0) {
+      const i = from[j];
+      if (i < 0) { j--; continue; }
+      stack.push([i, j - 1]); j = i;
+    }
+    const traceV = (i, j) => {
+      pairs[i] = j; pairs[j] = i;
+      const target = V[at(i, j)];
+      if (Math.abs(target - hairpinEnergy(i, j)) < EPS) return;
+      for (let k = i + 1; k <= Math.min(i + MAX_LOOP + 1, j - minLoop - 2); k++) {
+        const maxRight = MAX_LOOP - (k - i - 1);
+        for (let l = Math.max(k + minLoop + 1, j - 1 - maxRight); l < j; l++) {
+          if (V[at(k, l)] >= INF || !isPair(s[k], s[l])) continue;
+          if (Math.abs(target - (loopEnergy(i, j, k, l) + V[at(k, l)])) < EPS) { stack.push([k, l]); return; }
+        }
+      }
+      for (let h = i + 2; h < j - 1; h++) {
+        const a = WM[at(i + 1, h)], b = WM[at(h + 1, j - 1)];
+        if (a >= INF || b >= INF) continue;
+        if (Math.abs(target - (ML_CLOSE + ML_BRANCH + terminalPenalty(s[i], s[j]) + a + b)) < EPS) { traceWM(i + 1, h); traceWM(h + 1, j - 1); return; }
+      }
+    };
+    function traceWM(i, j) {
+      if (i >= j) return;
+      const target = WM[at(i, j)];
+      if (V[at(i, j)] < INF && Math.abs(target - (V[at(i, j)] + ML_BRANCH + terminalPenalty(s[i], s[j]))) < EPS) { stack.push([i, j]); return; }
+      if (Math.abs(target - (WM[at(i + 1, j)] + ML_UNPAIRED)) < EPS) return traceWM(i + 1, j);
+      if (j > i && Math.abs(target - (WM[at(i, j - 1)] + ML_UNPAIRED)) < EPS) return traceWM(i, j - 1);
+      for (let h = i + 1; h < j; h++) if (Math.abs(target - (WM[at(i, h)] + WM[at(h + 1, j)])) < EPS) { traceWM(i, h); traceWM(h + 1, j); return; }
+    }
+    while (stack.length) { const [a, b] = stack.pop(); if (a < b && V[at(a, b)] < INF) traceV(a, b); }
+    let dot = '', bonded = 0;
+    for (let i = 0; i < n; i++) { dot += pairs[i] < 0 ? '.' : pairs[i] > i ? '(' : ')'; if (pairs[i] > i) bonded++; }
+    const hairpins = [];
+    for (let i = 0; i < n; i++) {
+      const k = pairs[i];
+      if (k <= i) continue;
+      let inner = false;
+      for (let q = i + 1; q < k; q++) if (pairs[q] >= 0) { inner = true; break; }
+      if (!inner) hairpins.push({ start: i, end: k, loop: k - i - 1 });
+    }
+    return { seq: s, dotBracket: dot, pairs, energy: W[n], pairCount: bonded, paired: (bonded * 2) / n, hairpins, method: 'energy' };
+  }
+
+  // ---------- repeats ----------
+  // Three kinds, because they mean different things: a tandem array that can slip during
+  // replication, an inverted pair that can fold into a hairpin, and a dispersed copy that
+  // makes assembly ambiguous.
+  function findRepeats(seq, opt = {}) {
+    const s = ungap(seq).toUpperCase(), n = s.length;
+    const minUnit = opt.minUnit || 2, maxUnit = Math.min(opt.maxUnit || 60, Math.floor(n / 2));
+    const minTotal = opt.minTotal || 16, minCopies = opt.minCopies || 2;
+    const tandem = [];
+    const covered = new Uint8Array(n);
+    for (let unit = minUnit; unit <= maxUnit; unit++) {
+      for (let i = 0; i + unit * 2 <= n; i++) {
+        if (covered[i]) continue;
+        let end = i + unit;
+        while (end + unit <= n && s.substr(end, unit) === s.substr(i, unit)) end += unit;
+        const copies = (end - i) / unit;
+        if (copies >= minCopies && end - i >= minTotal) {
+          tandem.push({ kind: 'tandem', start: i, end, unit: s.substr(i, unit), unitLength: unit, copies });
+          for (let k = i; k < end; k++) covered[k] = 1;
+          i = end - 1;
+        }
+      }
+    }
+    // Inverted pair: the stem runs s[p+k] against s[q-1-k], so a seed is extended outward
+    // from the stem's feet and inward towards the loop until the pairing breaks.
+    const minArm = opt.minArm || 10, maxSpacer = opt.maxSpacer || 100, minLoop = 3;
+    const inverted = [];
+    const index = kmerIndex(s, minArm);
+    for (let i = 0; i + minArm <= n; i++) {
+      const hits = index.get(revcomp(s.substr(i, minArm)));
+      if (!hits) continue;
+      for (const j of hits) {
+        if (j < i + minArm + minLoop || j - (i + minArm) > maxSpacer) continue;
+        let p = i, q = j + minArm, arm = minArm;
+        while (p > 0 && q < n && s[p - 1] === COMP[s[q]]) { p--; q++; arm++; }
+        while ((q - arm) - (p + arm) >= minLoop + 2 && s[p + arm] === COMP[s[q - 1 - arm]]) arm++;
+        inverted.push({ kind: 'inverted', start: p, end: q, armLength: arm, spacer: (q - arm) - (p + arm), arm: s.substr(p, arm) });
+      }
+    }
+    inverted.sort((a, b) => b.armLength - a.armLength);
+    const invUnique = [];
+    for (const r of inverted) if (!invUnique.some(o => r.start < o.end && o.start < r.end)) invUnique.push(r);
+    invUnique.sort((a, b) => a.start - b.start);
+    const dispersed = [];
+    const K = opt.dispersedWord || 24;
+    if (n >= K * 2) {
+      const idx = kmerIndex(s, K);
+      const used = new Uint8Array(n);
+      for (const [word, positions] of idx) {
+        if (positions.length < 2) continue;
+        const first = positions[0];
+        if (used[first]) continue;
+        for (let p = 1; p < positions.length; p++) {
+          const q = positions[p];
+          if (q - first < K) continue;
+          let len = K;
+          while (first + len < q && q + len < n && s[first + len] === s[q + len]) len++;
+          if (len >= K) {
+            dispersed.push({ kind: 'dispersed', start: first, end: first + len, copyStart: q, copyEnd: q + len, length: len });
+            for (let k = first; k < first + len; k++) used[k] = 1;
+            for (let k = q; k < q + len; k++) used[k] = 1;
+          }
+        }
+      }
+    }
+    dispersed.sort((a, b) => b.length - a.length);
+    return { tandem, inverted: invUnique, dispersed: dispersed.slice(0, opt.maxResults || 200) };
+  }
+
+  return { complement, revcomp, clean, guessMolType, gc, ungap, CODE, BACK, codonAA, translate, backTranslate, tm, molWeight, parseFasta, parseFastq, parseGenBank, detectAndParse, toFasta, toGenBank, wrap, align, kmerIndex, bestDiagonal, mapToReference, multipleAlign, deNovoAssemble, buildAlignment, consensus, distanceMatrix, neighborJoining, upgma, toNewick, parseNewick, leaves, ENZYMES, findSites, digest, digestEnds, foldNucleic, foldEnergy, findRepeats, chouFasman, codonAlign, bestCodingFrame, kaKs, slidingIdentity, FEATURE_LIBRARY, detectFeatures, sumOfPairs, alignAround, ligate, flipFragment, endsJoin, findORFs, callVariants, codingEffect, bootstrapTree, rerootTree, ladderize, duplexRun, hairpin, primerWarnings, alignmentRows, toClustal, toPhylip, toNexus, toGFF3, toBED, parseGFF, parseBED, CODE_TABLES, codeMap, codeName, codeList, parseAB1, phredToSanger, trimByQuality, dotPlotGrid, proteinProps, hydropathy, chargeCurve, codonUsage, simulatePCR, bindSites, assembleFragments, columnLogo, composition, columnCounts, findMotif, designPrimers, similaritySearch, rng };
 })();
 if (typeof module !== 'undefined') module.exports = Bio;

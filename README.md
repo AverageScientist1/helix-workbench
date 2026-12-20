@@ -14,7 +14,7 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 | Workspace | Folder tree with counts/unread, drag-and-drop moving, document table (sortable, resizable columns, filter), undo/redo, back/forward, deleted-items bin, backups |
 | Import / export | FASTA, GenBank (with features), FASTQ, ABIF `.ab1` chromatograms, Newick, GFF3 / BED annotations, plain text, paste from clipboard, drag files onto the window; export FASTA, GenBank, FASTQ, Clustal, PHYLIP, NEXUS, Newick, GFF3, BED, CSV, PNG of the view |
 | Viewers | Sequence view (zoom, wrap, complement, 3-frame translation, GC graph, annotation lanes, inline editing), **chromatogram view** for `.ab1` traces with quality bars and trim shading, circular plasmid map with unique cutters, linear map with staggered cut-site labels and packed feature lanes, contig view with coverage and disagreement highlighting, alignment view with identity graph, **sequence logo**, **dot plot**, annotations table, restriction-site table, composition and codon usage, protein properties, text view, info/notes, lengths graph, distance matrix, tree view, virtual gel |
-| Align / assemble | Map to reference (k-mer seeding + banded semi-global Gotoh alignment), de novo assembly (greedy overlap), centre-star multiple alignment (optionally trying every sequence as the pivot and keeping the best sum-of-pairs score), pairwise alignment, consensus, mask alignment |
+| Align / assemble | Map to reference (k-mer seeding + banded semi-global Gotoh alignment), de novo assembly (greedy overlap), centre-star multiple alignment (optionally trying every sequence as the pivot and keeping the best sum-of-pairs score), pairwise alignment, consensus, mask alignment, hand-editing of gaps in the alignment view, and removal of all-gap columns |
 | Variants | Per-column allele counts against the contig reference, depth and frequency filters, coding effect (silent / missense / stop gained) read from the enclosing CDS, and one-click annotation |
 | Cloning | 55 enzymes including four Type IIS, digests that track real 5′/3′ overhangs, ligation that joins only annealing ends in either orientation, PCR simulation, overlap-directed assembly, virtual gels |
 | Phylogenetics | Neighbor-joining and UPGMA, Jukes-Cantor or p-distance, non-parametric bootstrap support, midpoint and outgroup rooting, ladderising |
@@ -22,7 +22,8 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 | Comparison | Sliding-window identity against a chosen reference, for spotting a stretch where one sequence alone drops away from the rest |
 | Analysis | Primer design with nearest-neighbour Tm plus hairpin, self-dimer and cross-dimer checks, ORF finder, IUPAC motif search, dot plots, local similarity search, annotation transfer, quality trimming, translate / back-translate / reverse complement / extract / concatenate |
 | Protein | Isoelectric point, molecular weight, extinction coefficient at 280 nm, GRAVY, aliphatic index, aromaticity, Kyte–Doolittle hydropathy profile, net charge against pH, residue composition, Chou–Fasman secondary structure with a ribbon diagram and propensity plots |
-| Structure | Nussinov folding of a nucleic region, weighted by pair type, drawn as an arc diagram with dot-bracket notation and a hairpin summary |
+| Structure | Two folding methods for a nucleic region — a Zuker recursion over a nearest-neighbour energy model reporting kcal/mol, or Nussinov maximum weighted pairing for longer stretches — drawn as an arc diagram with dot-bracket notation and a hairpin summary |
+| Repeats | Tandem arrays, inverted pairs and dispersed copies, each reported separately because each means something different, with one-click annotation |
 | Auto-annotation | Scans both strands for 24 standard cloning elements — promoters, operators, ribosome binding sites, purification and epitope tags, protease sites, recombinase sites, sequencing primer sites |
 | Genetic codes | Twelve NCBI translation tables (standard, bacterial, several mitochondrial and nuclear variants), stored per document and used by translation, ORF finding and codon usage |
 | Appearance | Light, dark, or follow-system theme (button in the top-right, **View → Theme**, or Ctrl+Shift+L) |
@@ -44,7 +45,7 @@ No build step and no dependencies: the only external resource is the web font, a
 - Alignments are center-star (not iterative refinement); multiple alignment is capped at 9,000 residues per sequence.
 - SCF traces are not read; `.ab1` is.
 - Bootstrap resamples columns and rebuilds the whole tree, so a thousand replicates on a large alignment takes a while.
-- Folding maximises weighted base pairs rather than minimising free energy, and is capped at 700 bases because it is cubic in time.
+- Free-energy folding is simplified against full Turner 2004: no tetraloop bonuses, dangling ends or coaxial stacking, and wobble stacks use one averaged value. Treat the kcal/mol as an estimate. It is capped at 420 bases; maximum pairing goes to 700.
 - Chou–Fasman is a propensity method from the 1970s; treat its output as a first sketch, not a structure.
 - dN/dS assumes the alignment is in frame from its first column; run Codon Align first if it is not.
 - The instability index is not computed — it needs a dipeptide table that is not bundled.
