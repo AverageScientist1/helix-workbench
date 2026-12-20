@@ -33,6 +33,7 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 ## Files
 
 - `index.html` – layout and icons
+- `js/examples.js` – the example project's reference sequences
 - `app.css` – styles and light/dark colour tokens
 - `js/bio.js` – sequence algorithms (parsers, alignment, trees, enzymes, primers)
 - `js/store.js` – IndexedDB storage, undo, example data
@@ -42,10 +43,25 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 
 No build step and no dependencies: the only external resource is the web font, and the app works without it.
 
+## Example project
+
+The workspace opens on a small project built from public reference records in the NCBI
+Nucleotide database:
+
+| Document | Source |
+|---|---|
+| pUC19 | `L09137.2`. That record carries no feature table, so its landmarks — the M13 primer sites, the lac operator and promoter, the polylinker's unique cutters and the open reading frames — are found by this application and labelled as computed. |
+| pBR322 | `J01749.1`, with the 48 features of the record itself. |
+| GFP coding sequence and protein | the CDS feature of `M62653.1`, *Aequorea victoria*. |
+| pUC19-GFP | assembled here: pUC19 and a flanked GFP coding sequence are each cut with EcoRI and BamHI, and the fragments whose overhangs anneal are joined. |
+| Sanger reads and the chromatogram | simulated from that construct, and labelled as simulated. |
+| 16S rRNA genes | seven RefSeq targeted-loci records — *Escherichia coli*, *Pseudomonas aeruginosa*, *Bacillus subtilis*, *Bacillus cereus*, *Staphylococcus aureus*, *Enterococcus casseliflavus* and the archaeon *Archaeoglobus fulgidus*, which roots the tree. |
+
 ## Limits
 
 - Alignments are center-star (not iterative refinement); multiple alignment is capped at 9,000 residues per sequence.
 - SCF traces are not read; `.ab1` is.
+- Six-base library elements such as the polyadenylation signal turn up by chance roughly every four kilobases, so element detection leaves anything under eight bases out unless asked.
 - Bootstrap resamples columns and rebuilds the whole tree, so a thousand replicates on a large alignment takes a while.
 - Free-energy folding is simplified against full Turner 2004: no tetraloop bonuses, dangling ends or coaxial stacking, and wobble stacks use one averaged value. Treat the kcal/mol as an estimate. It is capped at 420 bases; maximum pairing goes to 700.
 - Chou–Fasman is a propensity method from the 1970s; treat its output as a first sketch, not a structure.

@@ -109,206 +109,104 @@ const Store = (() => {
     return s;
   }
 
-  // ---------- example data ----------
-  // A synthetic teaching project: a small cloning vector carrying a reporter cassette, the
-  // Sanger reads that cover it, and a set of marker-locus homologues. Every base below is
-  // generated from a seeded random source, so it matches no real organism or construct.
+  // ---------- example project ----------
+  // Built from public reference records (see js/examples.js for the accessions). The
+  // construct is assembled here by the application's own digest and ligation; the reads
+  // and the chromatogram are simulated from it and labelled as such.
   function buildDemo() {
-    const R = Bio.rng(84127);
-    const pick = s => s[Math.floor(R() * s.length)];
-    const rand = n => { let o = ''; for (let i = 0; i < n; i++) o += pick('AACGGCCTTG'); return o; };
-    const SENSE = Object.keys(Bio.CODE).filter(c => Bio.CODE[c] !== '*' && c !== 'ATG');
-    const CUTTERS = /GAATTC|GGATCC|AAGCTT|CTGCAG|TCTAGA|GTCGAC|GGTACC|GAGCTC/;
-    const cds = nAA => {
-      let o = 'ATG';
-      for (let i = 1; i < nAA; i++) { let c; do { c = pick(SENSE); } while (CUTTERS.test(o.slice(-5) + c)); o += c; }
-      return o + pick(['TAA', 'TGA', 'TAG']);
-    };
-    const mutate = (s, rate, indel = 0) => {
-      let o = '';
-      for (const c of s) {
-        const x = R();
-        if (x < rate) o += pick('ACGT'.replace(c, ''));
-        else if (x < rate + indel) continue;
-        else if (x < rate + 2 * indel) o += c + pick('ACGT');
-        else o += c;
-      }
-      return o;
-    };
-    const DAY = 86400000, t0 = Date.now() - 44 * DAY;
+    const E = typeof EXAMPLES !== 'undefined' ? EXAMPLES : null;
+    if (!E) return { version: 1, folders: [{ id: 'local', name: 'Local', parentId: null, expanded: true, system: true }, { id: 'trash', name: 'Deleted Items', parentId: null, system: true }], docs: [] };
+    const DAY = 86400000, t0 = Date.now() - 30 * DAY;
     const folders = [{ id: 'local', name: 'Local', parentId: null, expanded: true, system: true }];
     const docs = [];
-    const F = (name, parentId = 'local', extra = {}) => { const f = { id: uid(), name, parentId, expanded: true, ...extra }; folders.push(f); return f.id; };
+    const F = (name, parentId = 'local') => { const f = { id: uid(), name, parentId, expanded: true }; folders.push(f); return f.id; };
     const D = (o, fid, dt = 0) => { const d = { id: uid(), created: t0 + dt, modified: t0 + dt, unread: false, description: '', organism: '', ...o, folderId: fid }; docs.push(d); return d; };
 
-    // --- the reporter cassette that gets cloned into the vector ---
-    const cassette = [
-      ['transcriptional regulator', 118],
-      ['fluorescent reporter', 238],
-      ['hypothetical protein', 84],
-      ['aminoglycoside resistance marker', 271],
-      ['membrane anchor protein', 152],
-    ];
-    let insert = rand(55);
-    const insAnn = [];
-    for (const [product, aa] of cassette) {
-      const st = insert.length;
-      insert += cds(aa);
-      insAnn.push({ name: product.split(' ')[0], type: 'gene', start: st, end: insert.length, strand: 1 });
-      insAnn.push({ name: product + ' CDS', type: 'CDS', start: st, end: insert.length, strand: 1, qualifiers: { product } });
-      insert += rand(28 + Math.floor(R() * 55));
-    }
-    insert += rand(42);
+    const fVec = F('Vectors'), fClone = F('Cloning'), fReads = F('Sanger reads', fClone), fAsm = F('Assembly', fClone), fRrna = F('16S rRNA');
 
-    // --- a conventional small cloning vector around it ---
-    const MCS_A = 'GAATTCGAGCTCGGTACCCGGGGATCC', MCS_B = 'GTCGACCTGCAGGCATGCAAGCTT';
-    const lacP = 'TTTACACTTTATGCTTCCGGCTCGTATGTTGTGTGGAATTGTGAGCGGATAACAATTTCACACAGGAAACAGCT';
-    const ampP = 'TTCAAATATGTATCCGCTCATGAGACAATAACCCTGATAAATGCTTCAATAATATTGAAAAAGGAAGAGT';
-    const lacZa = cds(78), ampR = cds(286), ori = rand(589);
-    const parts = [];
-    let vec = '';
-    const addPart = (seq, ann) => { const st = vec.length; vec += seq; if (ann) parts.push({ ...ann, start: st, end: vec.length }); };
-    addPart(rand(138));
-    addPart(lacP, { name: 'lac promoter', type: 'promoter', strand: 1 });
-    addPart(rand(12));
-    const lacStart = vec.length;
-    addPart(lacZa.slice(0, 60));
-    addPart(MCS_A, { name: 'MCS', type: 'misc_feature', strand: 1 });
-    const insertAt = vec.length;
-    addPart(MCS_B);
-    addPart(lacZa.slice(60));
-    parts.push({ name: 'lacZα', type: 'CDS', strand: 1, start: lacStart, end: vec.length });
-    addPart(rand(178));
-    addPart(ori, { name: 'ori', type: 'rep_origin', strand: -1 });
-    addPart(rand(122));
-    addPart(ampP, { name: 'AmpR promoter', type: 'promoter', strand: -1 });
-    addPart(Bio.revcomp(ampR), { name: 'AmpR', type: 'CDS', strand: -1 });
-    addPart(rand(216));
-
-    const fProj = F('Example project'), fClones = F('Clones', fProj), fReads = F('Sanger reads', fProj), fAsm = F('Assemblies', fProj);
-    const fRef = F('Reference'), fPhy = F('Phylogeny');
-
-    const clones = [];
-    const clone = n => 'pDEX-' + String(n).padStart(2, '0');
-    for (let k = 0; k < 6; k++) {
-      const truncated = k === 3;
-      const ins = truncated ? mutate(insert.slice(0, 2300), 0.004) : mutate(insert, 0.003);
-      const seq = vec.slice(0, insertAt) + ins + vec.slice(insertAt);
-      const L = ins.length;
-      const ann = parts.map(p => {
-        const shift = p.start >= insertAt ? L : 0;
-        const end = p.end > insertAt && p.start < insertAt ? p.end + L : p.end + shift;
-        return { ...p, start: p.start + shift, end };
-      });
-      insAnn.forEach(a => { if (a.end <= L) ann.push({ ...a, start: a.start + insertAt, end: a.end + insertAt }); });
-      const d = D({
-        type: 'sequence', name: clone(k + 1), seq, molType: 'DNA', topology: 'circular', annotations: ann,
-        organism: 'synthetic construct',
-        description: truncated ? 'Cloning vector, truncated cassette' : 'Cloning vector + reporter cassette',
-      }, fClones, k * 60000);
-      clones.push({ d, ins });
-      const x0 = Math.max(0, insertAt - 240), x1 = Math.min(seq.length, insertAt + L + 290);
+    for (const v of E.vectors) {
       D({
-        type: 'sequence', name: `${clone(k + 1)} insert region`, seq: seq.slice(x0, x1), molType: 'DNA', topology: 'linear',
-        annotations: ann.filter(a => a.start >= x0 && a.end <= x1).map(a => ({ ...a, start: a.start - x0, end: a.end - x0 })),
-        description: 'Cassette with flanking vector',
-      }, fClones, 11 * DAY + k * 60000);
+        type: 'sequence', name: v.name, seq: v.seq, molType: 'DNA', topology: 'circular',
+        annotations: v.annotations.map(a => ({ ...a })),
+        organism: 'cloning vector', description: `${v.description} · ${v.accession}`,
+        notes: v.computed
+          ? `Sequence from NCBI ${v.accession}. That record carries no feature table, so these landmarks were found by this application: library elements it recognises, open reading frames of 80 codons or more, and the unique cutters of the polylinker.`
+          : `Sequence and features from NCBI ${v.accession}.`,
+      }, fVec, v.name === 'pUC19' ? 0 : 60000);
     }
 
-    // --- Sanger reads tiling the cassette of the first four clones ---
+    D({
+      type: 'sequence', name: 'GFP coding sequence', seq: E.gfp.cds, molType: 'DNA', topology: 'linear',
+      annotations: [{ name: 'GFP', type: 'CDS', start: 0, end: E.gfp.cds.length, strand: 1 }],
+      organism: E.gfp.organism, description: `${E.gfp.description} · ${E.gfp.accession}`,
+      notes: `Coding sequence taken from the CDS feature of NCBI ${E.gfp.accession}.`,
+    }, fClone, 2 * DAY);
+    D({
+      type: 'sequence', name: 'GFP protein', seq: E.gfp.protein, molType: 'Protein', topology: 'linear',
+      annotations: [], organism: E.gfp.organism, description: 'Translated from the GFP coding sequence',
+    }, fClone, 2 * DAY + 1000);
+
+    const construct = D({
+      type: 'sequence', name: 'pUC19-GFP', seq: E.construct.seq, molType: 'DNA', topology: 'circular',
+      annotations: E.construct.annotations.map(a => ({ ...a })), organism: 'cloning vector',
+      description: 'pUC19 cut with EcoRI and BamHI, ligated to the GFP coding sequence',
+      notes: 'Assembled by this application: pUC19 and a flanked GFP coding sequence were each digested with EcoRI and BamHI, and the fragments whose overhangs anneal were joined.',
+    }, fClone, 3 * DAY);
+
     const reads = [];
-    for (let k = 0; k < 19; k++) {
-      const c = clones[k % 4];
-      const st = Math.max(0, Math.floor(R() * (c.ins.length - 700)));
-      let s = mutate(c.ins.slice(st, st + 650 + Math.floor(R() * 240)), 0.006, 0.002);
-      const rev = k % 3 === 1;
-      if (rev) s = Bio.revcomp(s);
-      const name = `${clone((k % 4) + 1)} ${rev ? 'R' : 'F'}${Math.floor(k / 4) + 1}`;
-      reads.push({ name, seq: s, strand: rev ? -1 : 1 });
-      D({ type: 'sequence', name, seq: s, molType: 'DNA', topology: 'linear', annotations: [], readDirection: rev ? 'reverse' : 'forward', description: 'Sanger read' }, fReads, 5 * DAY + k * 30000);
-    }
-
-    // One read also carries a synthetic trace, so the chromatogram view has something to show.
-    const makeTrace = (seq, rng) => {
-      const spacing = 12, n = seq.length, samples = n * spacing + 40, order = 'GATC';
-      const traces = {}; for (const b of order) traces[b] = new Array(samples).fill(0);
-      const peaks = [], quality = [];
-      for (let i = 0; i < n; i++) {
-        const centre = 20 + i * spacing;
-        const decay = i < 22 ? i / 22 : i > n - 70 ? Math.max(0.12, (n - i) / 70) : 1;
-        const height = 420 + rng() * 520 * decay;
-        peaks.push(centre);
-        quality.push(Math.max(4, Math.round(Math.min(58, 12 + 46 * decay - rng() * 7))));
-        const main = seq[i];
-        for (const b of order) {
-          const amp = b === main ? height : height * 0.035 * rng();
-          for (let dd = -6; dd <= 6; dd++) {
-            const v = Math.round(amp * Math.exp(-(dd * dd) / 5.5));
-            const k = centre + dd;
-            if (k >= 0 && k < samples && v > traces[b][k]) traces[b][k] = v;
-          }
-        }
+    E.reads.forEach((r, i) => {
+      reads.push({ name: r.name, seq: r.seq, strand: r.reverse ? -1 : 1 });
+      const d = { type: 'sequence', name: r.name, seq: r.seq, molType: 'DNA', topology: 'linear', annotations: [], readDirection: r.reverse ? 'reverse' : 'forward', description: 'Simulated Sanger read over the GFP insert' };
+      if (i === 0 && E.trace) {
+        d.trace = E.trace;
+        d.description = 'Simulated Sanger read with chromatogram';
+        d.traceTrim = Bio.trimByQuality(E.trace.quality, 20, 10);
       }
-      return { seq, peaks, quality, traces, order };
-    };
-    const traceRead = docs.find(x => x.readDirection === 'forward');
-    if (traceRead) {
-      const t = makeTrace(traceRead.seq, R);
-      traceRead.trace = t;
-      traceRead.description = 'Sanger read with chromatogram';
-      traceRead.traceTrim = Bio.trimByQuality(t.quality, 20, 10);
-    }
+      D(d, fReads, 4 * DAY + i * 30000);
+    });
 
+    const insert = E.construct.seq.slice(E.construct.insertStart, E.construct.insertStart + E.construct.insertLength);
     const refDoc = D({
-      type: 'sequence', name: 'Reporter cassette', seq: insert, molType: 'DNA', topology: 'linear',
-      annotations: insAnn.map(a => ({ ...a })), organism: 'synthetic construct',
-      description: 'Reference — designed expression cassette',
-    }, fRef, -DAY);
-
+      type: 'sequence', name: 'GFP insert', seq: insert, molType: 'DNA', topology: 'linear',
+      annotations: [{ name: 'GFP', type: 'CDS', start: 10, end: 10 + E.gfp.cds.length, strand: 1 }],
+      description: 'The cloned region of pUC19-GFP, used as the mapping reference',
+    }, fAsm, 5 * DAY - 1000);
     const asm = Bio.mapToReference(refDoc.name, insert, reads);
-    const rows = [{ name: refDoc.name, start: 0, seq: asm.refRow, strand: 1, ref: true, annotations: insAnn.map(a => ({ ...a })) }];
-    asm.rows.forEach(r => rows.push({ name: r.name, start: r.start, seq: r.seq, strand: r.strand }));
     D({
-      type: 'alignment', subtype: 'contig', name: 'reads assembled to reporter cassette',
-      description: `${asm.rows.length} reads mapped to ${refDoc.name}`,
-      rows, ncols: asm.ncols, molType: 'DNA', unread: true,
-    }, fAsm, 6 * DAY);
+      type: 'alignment', subtype: 'contig', name: 'reads mapped to the GFP insert',
+      description: `${asm.rows.length} simulated reads mapped to ${refDoc.name}`,
+      rows: [{ name: refDoc.name, start: 0, seq: asm.refRow, strand: 1, ref: true, annotations: refDoc.annotations.map(a => ({ ...a })) }, ...asm.rows],
+      ncols: asm.ncols, molType: 'DNA', unread: true,
+    }, fAsm, 5 * DAY);
 
-    const reporter = insert.slice(insAnn[3].start, insAnn[3].end);
+    const rrna = E.ribosomal.map(r => ({ name: r.organism, seq: r.seq }));
+    E.ribosomal.forEach((r, i) => D({
+      type: 'sequence', name: r.organism, seq: r.seq, molType: 'DNA', topology: 'linear', annotations: [],
+      organism: r.organism, description: `16S ribosomal RNA gene · ${r.accession}`,
+    }, fRrna, 8 * DAY + i * 1000));
+    const msa = Bio.multipleAlign(rrna, { thorough: true });
     D({
-      type: 'sequence', name: 'Fluorescent reporter (translation)', seq: Bio.translate(reporter), molType: 'Protein',
-      topology: 'linear', annotations: [], description: 'Translated from the reporter cassette',
-    }, fRef, -DAY + 4000);
-
-    // --- marker-locus homologues for the phylogeny example ---
-    const strains = ['Strain A', 'Strain B', 'Strain C', 'Strain D', 'Strain E', 'Strain F'];
-    const ancestor = reporter.slice(0, 900);
-    const cladeI = mutate(ancestor, 0.04), cladeII = mutate(ancestor, 0.05, 0.002);
-    const homologs = strains.map((n, i) => ({ name: n, seq: mutate(i < 3 ? cladeI : cladeII, 0.012 + i * 0.004, 0.001) }));
-    homologs.forEach((h, i) => D({
-      type: 'sequence', name: h.name + ' marker locus', seq: h.seq, molType: 'DNA', topology: 'linear',
-      annotations: [], description: 'Marker locus fragment',
-    }, fPhy, 18 * DAY + i * 1000));
-    const msa = Bio.multipleAlign(homologs);
+      type: 'alignment', subtype: 'msa', name: '16S rRNA alignment',
+      description: `${rrna.length} ribosomal RNA genes, centre-star alignment`,
+      rows: msa.rows, ncols: msa.ncols, molType: 'DNA',
+    }, fRrna, 9 * DAY);
+    const tree = Bio.neighborJoining(rrna.map(r => r.name), Bio.distanceMatrix(msa.rows));
     D({
-      type: 'alignment', subtype: 'msa', name: 'marker locus alignment',
-      description: `${homologs.length} sequences, center-star alignment`,
-      rows: msa.rows.map(r => ({ ...r, name: r.name + ' marker locus' })), ncols: msa.ncols, molType: 'DNA',
-    }, fPhy, 19 * DAY);
-    const tree = Bio.neighborJoining(homologs.map(h => h.name), Bio.distanceMatrix(msa.rows));
-    D({
-      type: 'tree', name: 'marker locus tree', newick: Bio.toNewick(tree),
-      method: 'Neighbor-Joining', description: `${homologs.length} taxa`,
-    }, fPhy, 19 * DAY + 5000);
+      type: 'tree', name: '16S rRNA tree', newick: Bio.toNewick(Bio.rerootTree(tree, 'outgroup', 'Archaeoglobus fulgidus')),
+      method: 'Neighbor-Joining, Jukes-Cantor, rooted on the archaeon',
+      description: `${rrna.length} taxa`,
+    }, fRrna, 9 * DAY + 5000);
 
     const enzymes = ['EcoRI', 'HindIII'];
     D({
-      type: 'gel', name: 'EcoRI + HindIII digest', enzymes, description: 'Virtual digest of the first four clones',
-      lanes: clones.slice(0, 4).map(c => ({ name: c.d.name, sizes: Bio.digest(c.d.seq, true, enzymes).fragments.map(f => f.length) })),
-    }, fClones, 7 * DAY);
+      type: 'gel', name: 'EcoRI + HindIII digest', enzymes,
+      description: 'Virtual digest of the vectors and the construct',
+      lanes: [...E.vectors.map(v => ({ name: v.name, sizes: Bio.digest(v.seq, true, enzymes).fragments.map(f => f.length) })),
+        { name: 'pUC19-GFP', sizes: Bio.digest(E.construct.seq, true, enzymes).fragments.map(f => f.length) }],
+    }, fClone, 6 * DAY);
 
     folders.push({ id: 'trash', name: 'Deleted Items', parentId: null, system: true });
-    return { version: 1, folders, docs };
+    return { version: 2, folders, docs };
   }
 
   return {

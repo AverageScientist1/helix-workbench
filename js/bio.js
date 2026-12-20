@@ -1335,7 +1335,11 @@ const Bio = (() => {
   function detectFeatures(seq, circular, opt = {}) {
     const s = ungap(seq).toUpperCase(), L = s.length, out = [];
     const extended = circular ? s + s.slice(0, Math.min(L, 60)) : s;
+    // A six-base element such as AATAAA turns up by chance about every four kilobases, so
+    // short library entries stay out unless they are asked for by name.
+    const minLength = opt.minLength ?? 8;
     for (const f of FEATURE_LIBRARY) {
+      if (f.seq.length < minLength) continue;
       const allowed = opt.strict ? 0 : f.seq.length >= 24 ? 2 : f.seq.length >= 18 ? 1 : 0;
       for (const [pattern, strand] of [[f.seq, 1], [revcomp(f.seq), -1]]) {
         if (strand < 0 && pattern === f.seq) continue;

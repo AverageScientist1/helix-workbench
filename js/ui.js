@@ -11,12 +11,12 @@ const App = (() => {
   const S = {
     folderId: 'local', sel: [], anchor: null, sort: ls.get('helix-sort', { key: 'name', dir: 1 }), filter: '',
     tabs: ls.get('helix-tabs', {}), view: { ...DEFAULT_VIEW, ...ls.get('helix-view', {}) }, align: { ...DEFAULT_ALIGN, ...ls.get('helix-align', {}) },
-    widths: ls.get('helix-widths', {}), layout: ls.get('helix-layout', {}), theme: ls.get('helix-theme', 'system'),
+    widths: ls.get('helix-widths', {}), layout: ls.get('helix-layout', {}), cols: ls.get('helix-cols', null), theme: ls.get('helix-theme', 'system'),
     history: [], hpos: -1, findQuery: '', clipboardDocs: null,
   };
   const cmds = {};
   let viewer = null, mapView = null, auxView = null, currentTab = null, viewKey = '';
-  const savePrefs = () => { ls.set('helix-view', { ...S.view, editing: false }); ls.set('helix-align', S.align); ls.set('helix-tabs', S.tabs); ls.set('helix-sort', S.sort); ls.set('helix-widths', S.widths); ls.set('helix-layout', S.layout); };
+  const savePrefs = () => { ls.set('helix-view', { ...S.view, editing: false }); ls.set('helix-align', S.align); ls.set('helix-tabs', S.tabs); ls.set('helix-sort', S.sort); ls.set('helix-widths', S.widths); ls.set('helix-layout', S.layout); ls.set('helix-cols', S.cols); };
 
   // ================= feedback =================
   function dismiss(el, cls, fallback = 240) {
@@ -296,6 +296,20 @@ const App = (() => {
   ];
   function kindName(d) { return d.type === 'sequence' ? (d.trace ? 'Chromatogram' : d.molType === 'Protein' ? 'Protein sequence' : d.readDirection ? 'Sequencing read' : 'Nucleotide sequence') : d.type === 'alignment' ? (d.subtype === 'contig' ? 'Contig' : 'Alignment') : d.type === 'list' ? 'Sequence list' : d.type === 'tree' ? 'Tree' : d.type === 'gel' ? 'Virtual gel' : d.type === 'search' ? 'Search results' : d.type === 'profile' ? 'Profile matches' : d.type; }
   function docIcon(d) { if (d.type === 'sequence') return d.trace ? 'd-trace' : d.molType === 'Protein' ? 'd-protein' : d.topology === 'circular' ? 'd-circular' : 'd-linear'; return { alignment: d.subtype === 'contig' ? 'd-contig' : 'd-msa', list: 'd-list', tree: 'd-tree', gel: 'd-gel', search: 'd-search', dotplot: 'd-dotplot', profile: 'd-msa' }[d.type] || 'd-linear'; }
+  const DEFAULT_COLS = ['icon', 'name', 'description', 'length', 'gc', 'nseq', 'modified', 'kind'];
+  const visibleCols = () => { const on = new Set(S.cols || DEFAULT_COLS); return COLS.filter(c => on.has(c.k) || c.k === 'icon'); };
+  function columnMenu(ev) {
+    const on = new Set(S.cols || DEFAULT_COLS);
+    contextMenu(ev, [
+      ...COLS.filter(c => c.k !== 'icon').map(c => ({
+        label: c.l, checked: () => on.has(c.k),
+        run: () => { on.has(c.k) ? on.delete(c.k) : on.add(c.k); S.cols = [...on]; savePrefs(); renderTable(); },
+      })),
+      '-',
+      { label: 'Show every column', run: () => { S.cols = COLS.map(c => c.k); savePrefs(); renderTable(); } },
+      { label: 'Back to the usual columns', run: () => { S.cols = [...DEFAULT_COLS]; savePrefs(); renderTable(); } },
+    ]);
+  }
   function tableDocs() {
     let docs = Store.docsIn(S.folderId);
     if (S.filter) docs = docs.filter(d => (d.name + ' ' + (d.description || '') + ' ' + (d.organism || '')).toLowerCase().includes(S.filter));
@@ -305,10 +319,11 @@ const App = (() => {
   function renderTable() {
     const el = $('#docTable'), docs = tableDocs(); const sel = new Set(S.sel);
     const f = Store.folder(S.folderId);
-    const head = COLS.map(c => `<th data-k="${c.k}" style="width:${S.widths[c.k] || c.w}px" class="${S.sort.key === c.k ? 'sorted' : ''}" data-dir="${S.sort.dir > 0 ? '▲' : '▼'}" title="${esc(c.l)}">${esc(c.l)}<span class="rs" data-rs="${c.k}"></span></th>`).join('');
-    let body = docs.map(d => `<tr data-id="${d.id}" class="${sel.has(d.id) ? 'sel' : ''}${d.unread ? ' unread' : ''}" draggable="true" aria-selected="${sel.has(d.id)}">${COLS.map(c => `<td class="c-${c.k}${c.num ? ' num' : ''}">${c.r(d)}</td>`).join('')}</tr>`).join('');
+    const shown = visibleCols();
+    const head = shown.map(c => `<th data-k="${c.k}" style="width:${S.widths[c.k] || c.w}px" class="${S.sort.key === c.k ? 'sorted' : ''}" data-dir="${S.sort.dir > 0 ? '▲' : '▼'}" title="${esc(c.l)} — right-click for columns">${esc(c.l)}<span class="rs" data-rs="${c.k}"></span></th>`).join('');
+    let body = docs.map(d => `<tr data-id="${d.id}" class="${sel.has(d.id) ? 'sel' : ''}${d.unread ? ' unread' : ''}" draggable="true" aria-selected="${sel.has(d.id)}">${shown.map(c => `<td class="c-${c.k}${c.num ? ' num' : ''}">${c.r(d)}</td>`).join('')}</tr>`).join('');
     const emptyMsg = !Store.docsIn(S.folderId).length ? (S.folderId === 'trash' ? 'Deleted Items is empty.' : `<b>${esc(f?.name)}</b> has no documents yet.<br>Import FASTA, GenBank or FASTQ files (<span class="kbd">Ctrl O</span>), paste a sequence (<span class="kbd">Ctrl V</span>), drag files here, or create a <a href="#" data-act="newSequence">new sequence</a>.`) : 'No documents match the filter.';
-    el.innerHTML = `<div class="dt-bar"><span class="path">${esc(Store.folderPath(S.folderId))}</span><span class="grow"></span><span class="count">${S.sel.length} of ${fmt(docs.length)} selected</span></div><div class="dt-scroll">${docs.length ? `<table class="dt"><colgroup>${COLS.map(c => `<col style="width:${S.widths[c.k] || c.w}px">`).join('')}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="dt-empty">${emptyMsg}</div>`}</div>`;
+    el.innerHTML = `<div class="dt-bar"><span class="path">${esc(Store.folderPath(S.folderId))}</span><span class="grow"></span><span class="count">${S.sel.length} of ${fmt(docs.length)} selected</span></div><div class="dt-scroll">${docs.length ? `<table class="dt"><colgroup>${shown.map(c => `<col style="width:${S.widths[c.k] || c.w}px">`).join('')}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` : `<div class="dt-empty">${emptyMsg}</div>`}</div>`;
     const selRow = $('tr.sel', el); if (selRow && renderTable.scrollToSel) { selRow.scrollIntoView({ block: 'nearest' }); renderTable.scrollToSel = false; }
   }
   function bindTable() {
@@ -333,6 +348,7 @@ const App = (() => {
     });
     el.addEventListener('dblclick', e => { const td = e.target.closest('td.c-name'); if (td) renameDocInline(td.parentElement.dataset.id); });
     el.addEventListener('contextmenu', e => {
+      if (e.target.closest('thead')) return columnMenu(e);
       const tr = e.target.closest('tr[data-id]'); if (tr && !S.sel.includes(tr.dataset.id)) { S.anchor = tr.dataset.id; select([tr.dataset.id]); }
       const moveTo = () => { const out = []; const walk = (fid, depth) => { const f = Store.folder(fid); out.push({ label: ' '.repeat(depth) + f.name, run: () => moveDocsTo(fid), enabled: () => fid !== S.folderId }); Store.childFolders(fid).forEach(c => walk(c.id, depth + 1)); }; walk('local', 0); return out; };
       contextMenu(e, S.folderId === 'trash' ? [{ cmd: 'restoreDocs' }, { cmd: 'eraseDocs' }, { cmd: 'emptyTrash' }] : [{ label: 'Rename', key: 'F2', enabled: () => S.sel.length === 1, run: () => renameDocInline(S.sel[0]) }, { cmd: 'saveAs', label: 'Duplicate' }, { label: 'Move to', sub: moveTo, enabled: () => S.sel.length > 0 }, '-', { cmd: 'markRead' }, { cmd: 'markUnread' }, { cmd: 'docColor' }, '-', { cmd: 'exportFasta' }, { cmd: 'exportGenBank' }, '-', { cmd: 'mapToRef' }, { cmd: 'msa' }, { cmd: 'groupList' }, '-', { cmd: 'deleteDocs' }]);
@@ -376,6 +392,38 @@ const App = (() => {
     if (d.type === 'search') return ['Hits', 'Info'];
     return ['Info'];
   }
+  // The tab bar stays one row deep: whatever does not fit moves into a menu, and if the
+  // open tab is among them it trades places with the last one that fits, so the tab you
+  // are looking at is always on the bar.
+  function layoutTabs(tabs, active) {
+    const el = $('#viewTabs');
+    el.innerHTML = tabs.map(t => `<button class="vtab${t === active ? ' on' : ''}" role="tab" aria-selected="${t === active}" data-tab="${esc(t)}" type="button">${esc(t)}</button>`).join('')
+      + '<button class="vtab more" type="button" data-more hidden>More<span class="caret">▾</span></button>';
+    const more = $('[data-more]', el), all = $$('.vtab:not(.more)', el);
+    all.forEach(b => { b.hidden = false; });
+    more.hidden = true;
+    requestAnimationFrame(() => {
+      const cs = getComputedStyle(el);
+      const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const total = all.reduce((n, b) => n + b.offsetWidth, 0);
+      if (total <= inner) { el._hidden = []; return; }
+      more.hidden = false;
+      const room = inner - more.offsetWidth - 4;
+      let used = 0;
+      const hidden = [];
+      for (const b of all) {
+        used += b.offsetWidth;
+        if (used > room) { b.hidden = true; hidden.push(b.dataset.tab); }
+      }
+      const activeBtn = all.find(b => b.dataset.tab === active);
+      if (activeBtn && activeBtn.hidden) {
+        const lastVisible = all.filter(b => !b.hidden).pop();
+        if (lastVisible) { lastVisible.hidden = true; hidden[hidden.indexOf(active)] = lastVisible.dataset.tab; activeBtn.hidden = false; }
+      }
+      el._hidden = hidden;
+      more.classList.toggle('on', hidden.includes(active));
+    });
+  }
   const typeKey = d => d.type + (d.type === 'sequence' ? (d.molType === 'Protein' ? '-p' : d.topology === 'circular' ? '-c' : '') : '');
   let readTimer = null;
   function renderViewer(keep) {
@@ -383,13 +431,14 @@ const App = (() => {
     const tabs = d ? tabsFor(d) : docs.length > 1 ? ['Lengths Graph', 'Virtual Gel', 'Summary'] : [];
     let tab = d ? S.tabs[typeKey(d)] : S.tabs.multi; if (!tabs.includes(tab)) tab = tabs[0];
     const key = (d ? d.id : docs.map(x => x.id).join(',')) + '|' + tab;
-    $('#viewTabs').innerHTML = tabs.map(t => `<button class="vtab${t === tab ? ' on' : ''}" role="tab" aria-selected="${t === tab}" data-tab="${esc(t)}" type="button">${esc(t)}</button>`).join('');
+    layoutTabs(tabs, tab);
     clearTimeout(readTimer); if (d?.unread) readTimer = setTimeout(() => { d.unread = false; Store.save(); renderTree(); const tr = $(`#docTable tr[data-id="${d.id}"]`); tr?.classList.remove('unread'); }, 900);
     if (keep && key === viewKey && viewer && (tab === 'Sequence View' || tab === 'Contig View' || tab === 'Alignment View')) { viewer.setDoc(d, true); renderViewToolbar(d, tab); renderOptions(d, tab); return; }
     if (keep && key === viewKey && mapView && tab === 'Map') { mapView.setDoc(d); return; }
     viewKey = key; currentTab = tab;
     viewer?.destroy(); viewer = null; mapView?.destroy(); mapView = null; auxView?.destroy(); auxView = null;
     const main = $('#viewMain'); main.innerHTML = '';
+    main.classList.remove('swap'); void main.offsetWidth; main.classList.add('swap');
     renderViewToolbar(d, tab); renderOptions(d, tab);
     if (!docs.length) {
       main.innerHTML = `<div class="empty-view"><div><h3>${Store.docsIn(S.folderId).length ? 'No document selected' : 'Nothing here yet'}</h3>Select a document above to view it. Ctrl-click or Shift-click to select several,<br>then use Align/Assemble, Tree, Cloning or Workflows on them.<div class="kbd-row"><span><span class="kbd">Ctrl O</span> import</span><span><span class="kbd">Ctrl V</span> paste sequence</span><span><span class="kbd">Ctrl F</span> find</span><span><span class="kbd">?</span> shortcuts</span></div></div></div>`;
@@ -592,7 +641,20 @@ const App = (() => {
     return rows.map(([a, b]) => `<div class="op-row"><span style="color:var(--muted)">${a}</span><span>${b}</span></div>`).join('');
   }
   function bindViewerChrome() {
-    $('#viewTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (!b) return; const d = curDoc(); S.tabs[d ? typeKey(d) : 'multi'] = b.dataset.tab; savePrefs(); renderViewer(); });
+    $('#viewTabs').addEventListener('click', e => {
+      const el = $('#viewTabs');
+      if (e.target.closest('[data-more]')) {
+        const d0 = curDoc(), key = d0 ? typeKey(d0) : 'multi';
+        dropdown(e.target.closest('[data-more]'), (el._hidden || []).map(t => ({
+          label: t, checked: () => S.tabs[key] === t,
+          run: () => { S.tabs[key] = t; savePrefs(); renderViewer(); },
+        })));
+        return;
+      }
+      const b = e.target.closest('[data-tab]'); if (!b) return;
+      const d = curDoc(); S.tabs[d ? typeKey(d) : 'multi'] = b.dataset.tab; savePrefs(); renderViewer();
+    });
+    new ResizeObserver(() => { const d = curDoc(); const tabs = d ? tabsFor(d) : selDocs().length > 1 ? ['Lengths Graph', 'Virtual Gel', 'Summary'] : []; if (tabs.length) layoutTabs(tabs, currentTab); }).observe($('#viewTabs'));
     $('#viewToolbar').addEventListener('click', e => {
       const dr = e.target.closest('[data-drop]'); if (dr) { dropdown(dr, MENUS()['Annotate & Predict']); return; }
       const ax = e.target.closest('button[data-aux]');
