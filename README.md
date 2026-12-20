@@ -28,7 +28,7 @@ use **File → Back Up Data** to keep a copy and **File → Restore Backup** to 
 | Auto-annotation | Scans both strands for 24 standard cloning elements — promoters, operators, ribosome binding sites, purification and epitope tags, protease sites, recombinase sites, sequencing primer sites |
 | Genetic codes | Twelve NCBI translation tables (standard, bacterial, several mitochondrial and nuclear variants), stored per document and used by translation, ORF finding and codon usage |
 | Reports | A standalone HTML report of any document — its properties, annotations, unique cutters, protein properties or alignment makeup — styled for the page and for print |
-| Online databases | BLAST through the EBI Job Dispatcher, which runs NCBI BLAST; fetch any accession from NCBI Entrez; search Entrez and UniProt and import what you pick; UniProt entries arrive with their annotated features and their list of PDB structures; structure metadata from the RCSB PDB. Results open inside the app, not in a browser tab |
+| Online databases | Ten public services, with results rendered in the app's own views rather than handed to a browser tab: **BLAST** and the **Clustal Omega / MUSCLE / MAFFT / Kalign** aligners through the EBI Job Dispatcher; **NCBI Entrez** fetch and search; **UniProt** search and import, features and all; **Ensembl** gene lookup down to a chosen transcript's cDNA, CDS, protein or genomic span; **InterPro** domains and families, which can be written onto the protein as annotations; **AlphaFold** model summaries with their confidence bands; **RCSB PDB** structure metadata; **STRING** interaction partners; **Europe PMC** literature with abstracts |
 | Appearance | Light, dark, or follow-system theme (button in the top-right, **View → Theme**, or Ctrl+Shift+L) |
 
 ## Files
@@ -67,6 +67,9 @@ same NCBI BLAST binaries and does. EBI asks every caller for a contact address s
 reach you about heavy use; the app asks you for one, sends it to EBI with the job, and
 keeps it in your browser.
 
+Two of the ten — BLAST and the aligners — submit a job and poll for it. The other eight are
+plain lookups that answer at once.
+
 **These tools need a page that is allowed to call other sites.** Open `index.html`
 yourself, or serve it from your own machine, and they work. Inside a sandboxed frame — a
 shared artifact link, for instance — the browser blocks the request before it leaves, and
@@ -81,6 +84,7 @@ the app says so rather than failing silently. Everything else works offline eith
 - Free-energy folding is simplified against full Turner 2004: no tetraloop bonuses, dangling ends or coaxial stacking, and wobble stacks use one averaged value. Treat the kcal/mol as an estimate. It is capped at 420 bases; maximum pairing goes to 700.
 - Chou–Fasman is a propensity method from the 1970s; treat its output as a first sketch, not a structure.
 - dN/dS assumes the alignment is in frame from its first column; run Codon Align first if it is not.
-- BLAST runs on a shared public service under a fair-use policy. Heavy or automated use will be throttled at EBI's end, and the app reports what EBI says.
+- BLAST and the aligners run on a shared public service under a fair-use policy. Heavy or automated use is throttled at EBI's end, and the app reports what EBI says.
+- AlphaFold refuses direct requests for its model files from another page, so the per-residue confidence cannot be charted here. The summary's banded fractions are shown instead, and the model links open at AlphaFold.
 - The instability index is not computed — it needs a dipeptide table that is not bundled.
 - Similarity search is a local k-mer-seeded Smith–Waterman over the documents in this browser, not a remote database search.

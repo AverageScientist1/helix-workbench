@@ -130,7 +130,10 @@ const App = (() => {
       { cmd: 'find' }, { cmd: 'findPrev' }, { cmd: 'findNext' }, '-', { cmd: 'findDuplicates' }, { cmd: 'batchRename' }, { cmd: 'nextAnnotation' }, { cmd: 'gotoBase' }],
     View: [{ label: 'Theme', sub: [{ label: 'System', run: () => setTheme('system'), checked: () => S.theme === 'system' }, { label: 'Light', run: () => setTheme('light'), checked: () => S.theme === 'light' }, { label: 'Dark', run: () => setTheme('dark'), checked: () => S.theme === 'dark' }] }, { cmd: 'toggleDark' }, '-',
       { cmd: 'toggleSources' }, { cmd: 'toggleOptions' }, '-', { cmd: 'zoomIn' }, { cmd: 'zoomOut' }, { cmd: 'zoomFit' }, { cmd: 'zoomBases' }, '-', { cmd: 'toggleWrap' }, { cmd: 'toggleEdit' }, '-', { cmd: 'back' }, { cmd: 'forward' }],
-    Online: [{ cmd: 'blastSearch' }, '-', { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'pdbLookup' }, '-', { cmd: 'onlineStatus' }],
+    Online: [{ cmd: 'blastSearch' }, { cmd: 'ebiAlign' }, '-',
+      { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'ensemblLookup' }, '-',
+      { cmd: 'interproDomains' }, { cmd: 'alphafoldModel' }, { cmd: 'pdbLookup' }, { cmd: 'stringPartners' }, '-',
+      { cmd: 'literatureSearch' }, '-', { cmd: 'onlineStatus' }],
     Tools: [{ label: 'Align/Assemble', sub: [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }] }, { cmd: 'tree' }, { cmd: 'bootstrap' }, '-', { label: 'Primers', sub: [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }] },
       { label: 'Cloning', sub: [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }] }, '-', { cmd: 'simSearch' }, { cmd: 'profileSearch' }, { cmd: 'dotPlot' }, '-', { cmd: 'extractAnnotations' }, { cmd: 'maskAlignment' }, { cmd: 'tidyAlignment' }, { cmd: 'concatenate' }, { cmd: 'consensusSeq' },
       { label: 'Workflows', sub: () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })) }, '-', { cmd: 'preferences' }],
@@ -168,7 +171,7 @@ const App = (() => {
     '@workflows': () => WORKFLOWS.map(w => ({ label: w.name, run: () => runWorkflow(w), enabled: () => selDocs().length > 0 })),
     '@align': () => [{ cmd: 'mapToRef' }, { cmd: 'deNovo' }, '-', { cmd: 'msa' }, { cmd: 'codonAlign' }, { cmd: 'pairwise' }],
     '@primers': () => [{ cmd: 'designPrimers' }, { cmd: 'primerTm' }],
-    '@online': () => [{ cmd: 'blastSearch' }, '-', { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'pdbLookup' }],
+    '@online': () => [{ cmd: 'blastSearch' }, { cmd: 'ebiAlign' }, '-', { cmd: 'fetchAccession' }, { cmd: 'searchNCBI' }, { cmd: 'uniprotLookup' }, { cmd: 'ensemblLookup' }, '-', { cmd: 'interproDomains' }, { cmd: 'alphafoldModel' }, { cmd: 'pdbLookup' }, { cmd: 'stringPartners' }, '-', { cmd: 'literatureSearch' }],
     '@cloning': () => [{ cmd: 'digest' }, { cmd: 'findSites' }, '-', { cmd: 'simulatePCR' }, { cmd: 'assembleFrags' }, { cmd: 'restrictionClone' }, '-', { cmd: 'enzymeChooser' }],
   };
   function refreshToolbar() { $$('#toolbar [data-cmd]').forEach(b => { const c = cmds[b.dataset.cmd]; if (c) b.disabled = c.enabled ? !c.enabled() : false; }); }

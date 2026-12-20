@@ -12,7 +12,13 @@ const Online = (() => {
   const NCBI = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
   const UNIPROT = 'https://rest.uniprot.org';
   const PDB = 'https://data.rcsb.org/rest/v1/core';
-  const EBI = 'https://www.ebi.ac.uk/Tools/services/rest/ncbiblast';
+  const EBI_TOOLS = 'https://www.ebi.ac.uk/Tools/services/rest';
+  const EBI = `${EBI_TOOLS}/ncbiblast`;
+  const INTERPRO = 'https://www.ebi.ac.uk/interpro/api';
+  const ALPHAFOLD = 'https://alphafold.ebi.ac.uk/api';
+  const EPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
+  const ENSEMBL = 'https://rest.ensembl.org';
+  const STRING = 'https://string-db.org/api';
 
   let reachable = null;
   const listeners = new Set();
@@ -247,11 +253,139 @@ const Online = (() => {
     });
   }
 
+
+  // ---------- InterPro: domains and families for a protein ----------
+  async function interproFor(accession) {
+    const d = await getJSON(`${INTERPRO}/entry/all/protein/uniprot/${encodeURIComponent(accession)}/?page_size=100`);
+    const out = [];
+    for (const r of d.results || []) {
+      const m = r.metadata || {};
+      const locations = (r.proteins?.[0]?.entry_protein_locations) || [];
+      const spans = locations.flatMap(l => (l.fragments || []).map(f => [f.start, f.end])).filter(([a, b]) => b > a);
+      out.push({
+        database: m.source_database || '',
+        accession: m.accession || '',
+        type: (m.type || '').replace(/_/g, ' '),
+        name: m.name || m.accession || '(unnamed)',
+        spans,
+      });
+    }
+    out.sort((a, b) => (a.database === 'interpro' ? -1 : b.database === 'interpro' ? 1 : a.database.localeCompare(b.database)) || (a.spans[0]?.[0] ?? 0) - (b.spans[0]?.[0] ?? 0));
+    return out;
+  }
+
+  // ---------- AlphaFold: model summary ----------
+  // The model files themselves answer 403 to a direct request, so there is no per-residue
+  // confidence to read here; the summary's banded fractions are what the API will give.
+  async function alphafoldFor(accession) {
+    const list = await getJSON(`${ALPHAFOLD}/prediction/${encodeURIComponent(accession)}`);
+    const d = Array.isArray(list) ? list[0] : list;
+    if (!d) throw new Error(`AlphaFold has no model for ${accession}.`);
+    return {
+      entryId: d.entryId, uniprot: d.uniprotAccession, gene: d.gene || '',
+      description: d.uniprotDescription || '', organism: d.organismScientificName || '',
+      version: d.latestVersion, created: (d.modelCreatedDate || '').slice(0, 10),
+      tool: d.toolUsed || '', length: (d.uniprotSequence || d.sequence || '').length,
+      sequence: d.uniprotSequence || d.sequence || '',
+      meanPlddt: d.globalMetricValue ?? null,
+      bands: {
+        veryHigh: d.fractionPlddtVeryHigh ?? null, confident: d.fractionPlddtConfident ?? null,
+        low: d.fractionPlddtLow ?? null, veryLow: d.fractionPlddtVeryLow ?? null,
+      },
+      pageUrl: `https://alphafold.ebi.ac.uk/entry/${encodeURIComponent(d.uniprotAccession || accession)}`,
+      modelUrl: d.pdbUrl || '', cifUrl: d.cifUrl || '', paeUrl: d.paeImageUrl || '',
+    };
+  }
+
+  // ---------- Europe PMC: literature ----------
+  async function literature(query, limit = 25) {
+    const d = await getJSON(`${EPMC}/search?query=${encodeURIComponent(query)}&format=json&pageSize=${limit}&resultType=core`);
+    const list = d.resultList?.result || [];
+    return {
+      total: d.hitCount || 0,
+      papers: list.map(r => ({
+        id: r.pmid || r.id || '',
+        doi: r.doi || '',
+        title: r.title || '',
+        authors: r.authorString || '',
+        journal: r.journalInfo?.journal?.title || r.bookOrReportDetails?.publisher || '',
+        year: r.pubYear || '',
+        cited: r.citedByCount ?? 0,
+        open: r.isOpenAccess === 'Y',
+        abstract: (r.abstractText || '').replace(/<[^>]+>/g, ''),
+        url: r.pmid ? `https://europepmc.org/article/MED/${r.pmid}` : r.doi ? `https://doi.org/${r.doi}` : '',
+      })),
+    };
+  }
+
+  // ---------- Ensembl ----------
+  const ENSEMBL_SPECIES = ['homo_sapiens', 'mus_musculus', 'rattus_norvegicus', 'danio_rerio', 'drosophila_melanogaster',
+    'caenorhabditis_elegans', 'saccharomyces_cerevisiae', 'arabidopsis_thaliana', 'gallus_gallus', 'bos_taurus', 'sus_scrofa', 'xenopus_tropicalis'];
+  async function ensemblGene(symbol, species = 'homo_sapiens') {
+    const d = await getJSON(`${ENSEMBL}/lookup/symbol/${encodeURIComponent(species)}/${encodeURIComponent(symbol)}?expand=1`);
+    return {
+      id: d.id, name: d.display_name || symbol, description: d.description || '',
+      biotype: d.biotype || '', species: d.species || species,
+      chromosome: d.seq_region_name || '', start: d.start, end: d.end, strand: d.strand,
+      assembly: d.assembly_name || '',
+      transcripts: (d.Transcript || []).map(t => ({
+        id: t.id, name: t.display_name || t.id, biotype: t.biotype,
+        length: Math.abs((t.end || 0) - (t.start || 0)) + 1,
+        canonical: t.is_canonical === 1, protein: t.Translation?.id || '',
+      })),
+    };
+  }
+  const ensemblSequence = (id, type = 'genomic') =>
+    getText(`${ENSEMBL}/sequence/id/${encodeURIComponent(id)}?type=${type}&content-type=text/x-fasta`);
+
+  // ---------- STRING: interaction partners ----------
+  async function stringPartners(identifier, species = 9606, limit = 25) {
+    const d = await getJSON(`${STRING}/json/interaction_partners?identifiers=${encodeURIComponent(identifier)}&species=${species}&limit=${limit}`);
+    if (!Array.isArray(d) || !d.length) throw new Error(`STRING knows no partners for "${identifier}" in that species.`);
+    return d.map(r => ({
+      partner: r.preferredName_B, id: r.stringId_B,
+      score: Number(r.score) || 0,
+      experimental: Number(r.escore) || 0, database: Number(r.dscore) || 0,
+      coexpression: Number(r.ascore) || 0, textmining: Number(r.tscore) || 0,
+    })).sort((a, b) => b.score - a.score);
+  }
+
+  // ---------- alignment as a service, through the same Job Dispatcher ----------
+  const ALIGN_TOOLS = [['clustalo', 'Clustal Omega'], ['muscle', 'MUSCLE'], ['mafft', 'MAFFT'], ['kalign', 'Kalign']];
+  async function alignSubmit(tool, opt) {
+    if (!opt.email) throw new Error('EBI requires a contact address.');
+    if (!opt.sequence) throw new Error('Nothing to align.');
+    const body = new URLSearchParams();
+    body.set('email', opt.email);
+    body.set('sequence', opt.sequence);
+    body.set('stype', opt.stype || 'dna');
+    if (opt.title) body.set('title', opt.title);
+    if (tool === 'clustalo') body.set('outfmt', 'fa');
+    const id = (await getText(`${EBI_TOOLS}/${tool}/run`, { method: 'POST', body })).trim();
+    if (!new RegExp(`^${tool}-`).test(id)) throw new Error(id.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400) || 'EBI did not return a job id.');
+    return id;
+  }
+  const jobStatus = (tool, id) => getText(`${EBI_TOOLS}/${tool}/status/${encodeURIComponent(id)}`).then(t => t.trim());
+  const jobResult = (tool, id, type) => getText(`${EBI_TOOLS}/${tool}/result/${encodeURIComponent(id)}/${type}`);
+  async function jobWait(tool, id, { onTick, interval = 3000, timeout = 600000 } = {}) {
+    const began = Date.now();
+    for (;;) {
+      const state = await jobStatus(tool, id);
+      if (state === 'FINISHED') return state;
+      if (state === 'ERROR' || state === 'FAILURE' || state === 'NOT_FOUND') throw new Error(`EBI reported the job as ${state}.`);
+      if (Date.now() - began > timeout) throw new Error(`Still ${state} after ${Math.round(timeout / 60000)} minutes; the job id is ${id}.`);
+      onTick && onTick(Math.round((Date.now() - began) / 1000), state);
+      await new Promise(r => setTimeout(r, interval));
+    }
+  }
+
   return {
     probe, isReachable, onChange, OfflineError,
     ncbiSearch, ncbiFetch, ENTREZ_DBS,
     uniprotSearch, uniprotFasta, uniprotEntry,
     pdbEntry,
     blastParameters, blastSubmit, blastStatus, blastResult, blastResultTypes, blastWait, parseBlastJSON, PROGRAM_FOR,
+    interproFor, alphafoldFor, literature, ensemblGene, ensemblSequence, ENSEMBL_SPECIES, stringPartners,
+    ALIGN_TOOLS, alignSubmit, jobStatus, jobResult, jobWait,
   };
 })();

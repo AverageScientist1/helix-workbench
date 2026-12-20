@@ -952,6 +952,7 @@ ${body}
           docs.push({
             type: 'sequence', name: `${e.id || e.accession}`, seq: e.sequence, molType: 'Protein', topology: 'linear',
             annotations: e.features, organism: e.organism,
+            uniprot: e.accession,
             description: `${e.name}${e.gene ? ` (${e.gene})` : ''} · UniProt ${e.accession}`,
             notes: [e.function, e.pdb.length ? `Structures in the PDB: ${e.pdb.slice(0, 20).map(x => x.id).join(', ')}${e.pdb.length > 20 ? ` and ${e.pdb.length - 20} more` : ''}.` : ''].filter(Boolean).join('\n\n'),
             pdb: e.pdb.slice(0, 40),
@@ -1089,12 +1090,223 @@ ${body}
     }
   }, { enabled: () => seqRecords().length > 0 || !!App.viewer });
 
+  // Documents brought in from UniProt remember their accession; anything else is asked for.
+  const uniprotOf = d => (d && (d.uniprot || (String(d.description || '').match(/UniProt\s+([A-Z0-9]{6,10})/) || [])[1])) || '';
+  function askAccession(title, current, run) {
+    if (current) return run(current);
+    dialog({
+      title, body: F.text('acc', 'UniProt accession', '', 'P42212'),
+      buttons: [{ label: 'Cancel' }, { label: 'Look up', primary: true, action: api => { const v = (api.vals().acc || '').trim().toUpperCase(); if (!v) return false; run(v); } }],
+    });
+  }
+
+  cmd('interproDomains', 'Protein Domains (InterPro)…', () => {
+    const d = curDoc();
+    askAccession('Protein Domains', uniprotOf(d), acc => busy(`Asking InterPro about ${acc}`, async () => {
+      const list = await runOnline(() => Online.interproFor(acc));
+      if (!list) return;
+      if (!list.length) return toast(`InterPro has no entries for ${acc}.`, true);
+      const core = list.filter(x => x.database === 'interpro');
+      const api = dialog({
+        title: `InterPro — ${acc}`, wide: true,
+        body: `<p>${fmt(list.length)} signatures, ${fmt(core.length)} of them InterPro entries that consolidate the rest. Ticking rows and applying adds them to <b>${esc(d ? d.name : acc)}</b> as annotations.</p>`
+          + `<div class="result-box"><table class="grid"><thead><tr><th></th><th>Source</th><th>Accession</th><th>Type</th><th>Name</th><th>Positions</th></tr></thead><tbody>${
+            list.map((x, i) => `<tr><td><input type="checkbox" name="pick" value="${i}" ${x.database === 'interpro' && x.spans.length ? 'checked' : ''} ${x.spans.length ? '' : 'disabled'} aria-label="${esc(x.accession)}"></td><td>${esc(x.database)}</td><td>${esc(x.accession)}</td><td>${esc(x.type)}</td><td>${esc(x.name.length > 46 ? x.name.slice(0, 45) + '…' : x.name)}</td><td>${x.spans.length ? x.spans.slice(0, 3).map(([a, b]) => `${fmt(a)}–${fmt(b)}`).join(', ') : '<span class="note">no position given</span>'}</td></tr>`).join('')}</tbody></table></div>`,
+        buttons: [{ label: 'Close' }, ...(d && d.molType === 'Protein' ? [{ label: 'Annotate the protein', primary: true, action: () => {
+          const picks = $$('input[name=pick]:checked', api.form).map(x => list[+x.value]).filter(x => x && x.spans.length);
+          if (!picks.length) { toast('Tick at least one entry with a position.', true); return false; }
+          Store.checkpoint('InterPro domains');
+          d.annotations = (d.annotations || []).filter(a => a.type !== 'Domain' || !a.interpro);
+          picks.forEach(x => x.spans.forEach(([a, b]) => d.annotations.push({
+            name: x.name, type: /family/i.test(x.type) ? 'misc_feature' : 'Domain',
+            start: a - 1, end: b, strand: 0, interpro: true, color: '#4fb0bf',
+            qualifiers: { db_xref: `${x.database}:${x.accession}`, note: x.type },
+          })));
+          Store.touch(d); Store.commit(); V()?.invalidate(); App.renderViewer(true);
+          toast(`Added ${picks.reduce((n, x) => n + x.spans.length, 0)} domain annotations`);
+        } }] : [])],
+      });
+    }));
+  }, { enabled: () => !!curDoc() });
+
+  cmd('alphafoldModel', 'Predicted Structure (AlphaFold)…', () => {
+    const d = curDoc();
+    askAccession('Predicted Structure', uniprotOf(d), acc => busy(`Asking AlphaFold about ${acc}`, async () => {
+      const m = await runOnline(() => Online.alphafoldFor(acc));
+      if (!m) return;
+      const band = (label, v, colour) => `<tr><td>${label}</td><td class="num">${v == null ? '—' : (v * 100).toFixed(1) + '%'}</td><td><span class="bar" style="width:${Math.max(2, (v || 0) * 200)}px;background:${colour}"></span></td></tr>`;
+      dialog({
+        title: `AlphaFold — ${m.entryId}`, wide: true,
+        body: `<dl class="info-grid">
+            <dt>Protein</dt><dd>${esc(m.description)}${m.gene ? ` (${esc(m.gene)})` : ''}</dd>
+            <dt>Organism</dt><dd><i>${esc(m.organism)}</i></dd>
+            <dt>Length</dt><dd>${fmt(m.length)} residues</dd>
+            <dt>Model</dt><dd>${esc(m.tool)}, version ${m.version}, built ${esc(m.created)}</dd>
+            <dt>Mean pLDDT</dt><dd><b style="color:${m.meanPlddt > 90 ? 'var(--good)' : m.meanPlddt > 70 ? 'var(--warn)' : 'var(--bad)'}">${m.meanPlddt == null ? '—' : m.meanPlddt.toFixed(1)}</b> — the model's own confidence in itself, not a measurement</dd>
+          </dl>
+          <div class="section-h">Confidence by band</div>
+          <div style="overflow-x:auto"><table class="grid"><tbody>
+            ${band('Very high (pLDDT > 90)', m.bands.veryHigh, 'var(--good)')}
+            ${band('Confident (70–90)', m.bands.confident, 'var(--cov)')}
+            ${band('Low (50–70)', m.bands.low, 'var(--warn)')}
+            ${band('Very low (< 50)', m.bands.veryLow, 'var(--bad)')}
+          </tbody></table></div>
+          <p class="note">AlphaFold refuses direct requests for its model files from another page, so the structure itself cannot be drawn here. These links open at AlphaFold.</p>
+          <p><a href="${esc(m.pageUrl)}" target="_blank" rel="noopener">Open the entry</a>${m.modelUrl ? ` · <a href="${esc(m.modelUrl)}" target="_blank" rel="noopener">model (PDB)</a>` : ''}${m.paeUrl ? ` · <a href="${esc(m.paeUrl)}" target="_blank" rel="noopener">predicted aligned error</a>` : ''}</p>`,
+        buttons: [{ label: 'Close' }, ...(m.sequence ? [{ label: 'Import the modelled sequence', primary: true, action: () => {
+          Store.checkpoint('Import AlphaFold sequence');
+          addDocs([rec2doc({ name: `${m.uniprot} (modelled)`, seq: m.sequence, molType: 'Protein', description: `${m.description} · AlphaFold ${m.entryId}`, organism: m.organism })]);
+        } }] : [])],
+      });
+    }));
+  }, { enabled: () => !!curDoc() });
+
+  cmd('literatureSearch', 'Literature (Europe PMC)…', () => {
+    const d = curDoc();
+    const guess = d ? (d.organism ? `${d.name} AND "${d.organism}"` : d.name) : '';
+    let papers = [];
+    const api = dialog({
+      title: 'Literature', wide: true,
+      body: F.row(F.text('q', 'Search', guess), F.num('limit', 'Results', 25, { min: 5, max: 100 }))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Search</button><span class="note" data-msg>Europe PMC covers PubMed, PubMed Central, preprints and patents. Try <b>AUTH:"Shimomura O"</b> or <b>OPEN_ACCESS:y</b>.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Title</th><th>Authors</th><th>Journal</th><th>Year</th><th>Cited</th><th></th></tr></thead><tbody data-res></tbody></table></div><div data-abs></div>`,
+      buttons: [{ label: 'Close', primary: true }],
+    });
+    const go = () => busy('Searching Europe PMC', async () => {
+      const o = api.vals();
+      const r = await runOnline(() => Online.literature(o.q, o.limit));
+      if (!r) return;
+      papers = r.papers;
+      $('[data-msg]', api.form).textContent = `${fmt(r.total)} match${r.total === 1 ? '' : 'es'}; showing ${papers.length}.`;
+      $('[data-res]', api.form).innerHTML = papers.length
+        ? papers.map((x, i) => `<tr data-i="${i}"><td title="${esc(x.title)}">${esc(x.title.length > 64 ? x.title.slice(0, 63) + '…' : x.title)}</td><td>${esc((x.authors || '').split(',').slice(0, 2).join(',') + ((x.authors || '').split(',').length > 2 ? ' et al.' : ''))}</td><td>${esc(x.journal.slice(0, 24))}</td><td class="num">${esc(x.year)}</td><td class="num">${fmt(x.cited)}</td><td>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">open</a>` : ''}${x.open ? ' <span style="color:var(--good)">OA</span>' : ''}</td></tr>`).join('')
+        : '<tr><td colspan="6">Nothing matched.</td></tr>';
+      $('[data-res]', api.form).onclick = e => {
+        const tr = e.target.closest('tr[data-i]'); if (!tr || e.target.tagName === 'A') return;
+        const x = papers[+tr.dataset.i];
+        $('[data-abs]', api.form).innerHTML = `<div class="section-h">${esc(x.title)}</div><p class="note">${esc(x.authors)} · ${esc(x.journal)} ${esc(x.year)}${x.doi ? ` · doi:${esc(x.doi)}` : ''}</p><p>${esc(x.abstract.slice(0, 1800)) || '<span class="note">No abstract in the record.</span>'}</p>`;
+      };
+    });
+    $('[data-go]', api.form).onclick = go;
+    if (guess) go();
+  });
+
+  cmd('ensemblLookup', 'Gene Lookup (Ensembl)…', () => {
+    let gene = null;
+    const api = dialog({
+      title: 'Gene Lookup', wide: true,
+      body: F.row(F.text('symbol', 'Gene symbol', '', 'BRCA2'), F.select('species', 'Species', Online.ENSEMBL_SPECIES.map(s => [s, s.replace(/_/g, ' ')]), 'homo_sapiens'))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Look up</button><span class="note" data-msg>Ensembl resolves the symbol to a gene, then its transcripts. Pick one and choose what to bring in.</span></div>`
+        + `<div data-detail></div>`,
+      buttons: [{ label: 'Close' }, { label: 'Import the picked transcript', primary: true, action: () => grab() }],
+    });
+    const go = () => busy('Asking Ensembl', async () => {
+      const o = api.vals();
+      gene = await runOnline(() => Online.ensemblGene(o.symbol, o.species));
+      if (!gene) return;
+      $('[data-msg]', api.form).textContent = `${gene.id} on chromosome ${gene.chromosome} (${gene.assembly})`;
+      $('[data-detail]', api.form).innerHTML = `<dl class="info-grid">
+          <dt>Gene</dt><dd>${esc(gene.name)} — ${esc(gene.description)}</dd>
+          <dt>Location</dt><dd>${esc(gene.chromosome)}:${fmt(gene.start)}–${fmt(gene.end)} (${gene.strand > 0 ? 'forward' : 'reverse'} strand), ${fmt(gene.end - gene.start + 1)} bp</dd>
+          <dt>Biotype</dt><dd>${esc(gene.biotype)}</dd>
+        </dl>
+        <div class="section-h">Transcripts (${gene.transcripts.length})</div>
+        <div class="result-box"><table class="grid"><thead><tr><th></th><th>Transcript</th><th>Biotype</th><th>Span</th><th>Protein</th></tr></thead><tbody>${
+          gene.transcripts.map((t, i) => `<tr><td><input type="radio" name="tr" value="${i}" ${t.canonical || (!gene.transcripts.some(x => x.canonical) && i === 0) ? 'checked' : ''} aria-label="${esc(t.id)}"></td><td>${esc(t.name)}${t.canonical ? ' <span style="color:var(--good)">canonical</span>' : ''}</td><td>${esc(t.biotype)}</td><td class="num">${fmt(t.length)}</td><td>${esc(t.protein || '—')}</td></tr>`).join('')}</tbody></table></div>
+        <div class="fld" style="margin-top:10px"><span>Bring in</span><select name="what"><option value="cdna">cDNA (spliced transcript)</option><option value="cds">Coding sequence</option><option value="protein">Protein</option><option value="genomic">Genomic span, with introns</option></select></div>`;
+    });
+    $('[data-go]', api.form).onclick = go;
+    function grab() {
+      if (!gene) { toast('Look a gene up first.', true); return false; }
+      const t = gene.transcripts[+($('input[name=tr]:checked', api.form)?.value ?? 0)];
+      const what = $('[name=what]', api.form).value;
+      if (!t) { toast('Pick a transcript.', true); return false; }
+      busy(`Fetching ${t.id}`, async () => {
+        const fasta = await runOnline(() => Online.ensemblSequence(what === 'protein' && t.protein ? t.protein : t.id, what === 'protein' ? 'protein' : what));
+        if (!fasta) return;
+        const n = App.importText(fasta, `${gene.name} ${what}`);
+        if (n) toast(`${gene.name} ${what} imported from Ensembl`);
+      });
+    }
+  });
+
+  cmd('stringPartners', 'Interaction Partners (STRING)…', () => {
+    const d = curDoc();
+    const SPECIES = [[9606, 'Homo sapiens'], [10090, 'Mus musculus'], [10116, 'Rattus norvegicus'], [7955, 'Danio rerio'],
+      [7227, 'Drosophila melanogaster'], [6239, 'Caenorhabditis elegans'], [4932, 'Saccharomyces cerevisiae'], [3702, 'Arabidopsis thaliana'], [511145, 'Escherichia coli K-12']];
+    const api = dialog({
+      title: 'Interaction Partners', wide: true,
+      body: F.row(F.text('id', 'Gene or protein name', d ? String(d.name).split(/[\s_]/)[0] : ''), F.select('species', 'Species', SPECIES, 9606), F.num('limit', 'Partners', 25, { min: 5, max: 100 }))
+        + `<div class="grid-tools"><button class="btn" type="button" data-go>Look up</button><span class="note" data-msg>STRING scores are confidence, not strength. Above 0.7 is high confidence; 0.9 and up is very high.</span></div>`
+        + `<div class="result-box"><table class="grid"><thead><tr><th>Partner</th><th>Combined</th><th></th><th>Experiments</th><th>Databases</th><th>Co-expression</th><th>Text mining</th></tr></thead><tbody data-res></tbody></table></div>`,
+      buttons: [{ label: 'Close', primary: true }],
+    });
+    $('[data-go]', api.form).onclick = () => busy('Asking STRING', async () => {
+      const o = api.vals();
+      const list = await runOnline(() => Online.stringPartners(o.id, o.species, o.limit));
+      if (!list) return;
+      $('[data-msg]', api.form).textContent = `${list.length} partner${list.length === 1 ? '' : 's'}.`;
+      const cell = v => `<td class="num">${v ? v.toFixed(3) : '—'}</td>`;
+      $('[data-res]', api.form).innerHTML = list.map(r => `<tr><td>${esc(r.partner)}</td><td class="num"><b style="color:${r.score > 0.9 ? 'var(--good)' : r.score > 0.7 ? 'var(--warn)' : 'inherit'}">${r.score.toFixed(3)}</b></td><td><span class="bar" style="width:${Math.max(2, r.score * 110)}px"></span></td>${cell(r.experimental)}${cell(r.database)}${cell(r.coexpression)}${cell(r.textmining)}</tr>`).join('');
+    });
+  });
+
+  cmd('ebiAlign', 'Align at EBI…', () => {
+    const recs = seqRecords();
+    const protein = recs.every(r => r.molType === 'Protein');
+    const api = dialog({
+      title: 'Align at EBI', wide: true,
+      body: `<p>Sends ${fmt(recs.length)} sequences to the EBI Job Dispatcher. These are the alignment programs most people reach for, and they handle large or awkward sets better than the centre-star alignment built into this app.</p>`
+        + F.row(F.select('tool', 'Program', Online.ALIGN_TOOLS, 'clustalo'), F.select('stype', 'Sequences are', [['dna', 'Nucleotide'], ['protein', 'Protein']], protein ? 'protein' : 'dna'), F.text('email', 'Your email address', blastEmail()))
+        + F.text('name', 'Name', `${recs.length} sequences, aligned at EBI`)
+        + F.note('EBI asks every caller for a contact address so they can get in touch about heavy use. It goes to EBI with the job and is kept in this browser.')
+        + '<div data-progress></div>',
+      buttons: [{ label: 'Cancel' }, { label: 'Align', primary: true, action: a => start(a) }],
+    });
+    function start(a) {
+      const o = a.vals();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((o.email || '').trim())) { toast('EBI requires a contact address.', true); return false; }
+      rememberEmail(o.email.trim());
+      const fasta = recs.map(r => Bio.toFasta(r.name, r.seq)).join('');
+      const prog = $('[data-progress]', api.form);
+      prog.innerHTML = `<div class="section-h">Running</div><div class="progress"><i style="width:8%"></i></div><p class="note" data-state>Submitting…</p>`;
+      (async () => {
+        try {
+          const id = await Online.alignSubmit(o.tool, { email: o.email.trim(), sequence: fasta, stype: o.stype, title: o.name });
+          $('[data-state]', prog).textContent = `Job ${id} accepted.`;
+          await Online.jobWait(o.tool, id, { onTick: (s, st) => {
+            const bar = $('.progress i', prog); if (bar) bar.style.width = Math.min(92, 8 + s * 1.6) + '%';
+            $('[data-state]', prog).textContent = `${st === 'RUNNING' ? 'Running' : st} at EBI — ${s} s elapsed.`;
+          } });
+          const text = await Online.jobResult(o.tool, id, o.tool === 'clustalo' ? 'fa' : 'aln-fasta').catch(() => Online.jobResult(o.tool, id, 'aln-clustal_num'));
+          const recsOut = Bio.parseFasta(text);
+          if (recsOut.length < 2) throw new Error('EBI returned a result this app could not read as an alignment. The raw text is on the clipboard.');
+          const ncols = Math.max(...recsOut.map(r => r.seq.length));
+          Store.checkpoint('Align at EBI');
+          addDocs([{ type: 'alignment', subtype: 'msa', name: o.name, molType: o.stype === 'protein' ? 'Protein' : 'DNA', ncols,
+            rows: recsOut.map(r => ({ name: r.name, start: 0, seq: r.seq.padEnd(ncols, '-'), strand: 1 })),
+            description: `${recsOut.length} sequences aligned with ${(Online.ALIGN_TOOLS.find(t => t[0] === o.tool) || [])[1] || o.tool} at EBI · job ${id}` }]);
+          api.close();
+          toast(`${recsOut.length} sequences, ${fmt(ncols)} columns`);
+        } catch (e) {
+          if (!offlineNote(e)) $('[data-state]', prog).innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`;
+        }
+      })();
+      return false;
+    }
+  }, { enabled: () => seqRecords().length >= 2 });
+
   cmd('onlineStatus', 'Service Status…', () => {
     const rows = [
       ['NCBI Entrez', 'fetching records and searching', () => Online.ncbiSearch('pUC19', 'nuccore', 1)],
       ['UniProt', 'protein entries and their features', () => Online.uniprotSearch('gfp', 1)],
       ['RCSB PDB', 'structure metadata', () => Online.pdbEntry('1EMA')],
-      ['EBI Job Dispatcher', 'runs NCBI BLAST', () => Online.blastParameters()],
+      ['EBI Job Dispatcher', 'runs NCBI BLAST and the alignment programs', () => Online.blastParameters()],
+      ['InterPro', 'protein domains and families', () => Online.interproFor('P42212')],
+      ['AlphaFold', 'predicted structure summaries', () => Online.alphafoldFor('P42212')],
+      ['Europe PMC', 'literature', () => Online.literature('lysozyme', 1)],
+      ['Ensembl', 'genes and transcripts', () => Online.ensemblGene('BRCA2', 'homo_sapiens')],
+      ['STRING', 'interaction partners', () => Online.stringPartners('TP53', 9606, 1)],
     ];
     const api = dialog({
       title: 'Service Status', wide: true,
